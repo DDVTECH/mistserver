@@ -1706,7 +1706,9 @@ namespace DTSC{
 
   /// Evaluates to true if this is a shared-memory-backed object, correctly mapped, with a non-exit
   /// state on the "stream" RelAccX page.
-  Meta::operator bool() const{return !isMemBuf && streamPage.mapped && !stream.isExit();}
+  Meta::operator bool() const {
+    return !stream.isExit() && (isMemBuf ? streamMemBuf : streamPage.mapped);
+  }
 
   /// Intended to be used for encryption. Not currently called anywhere.
   size_t Meta::addCopy(size_t sourceTrack){
@@ -3539,7 +3541,7 @@ namespace DTSC{
     if (getLive()){dataLen += 15;}
     if (getLive() || getUTCOffset()){dataLen += 19;} // unixzero field
     for (const auto & it : tracks) {
-      if (!it.second.parts.getPresent()) { continue; }
+      if (!skipDynamic && !it.second.parts.getPresent()) { continue; }
       if (selectedTracks.size() && !selectedTracks.count(it.first)) { continue; }
       dataLen += (124 + getInit(it.first).size() + getCodec(it.first).size() + getType(it.first).size() +
                   getTrackIdentifier(it.first, true).size());
@@ -3550,14 +3552,11 @@ namespace DTSC{
         dataLen += ((it.second.parts.getPresent() * DTSH_PART_SIZE) + 12);
         if (it.second.track.getInt("missedFrags")) { dataLen += 23; }
       }
-        if (reID && getSourceTrack(it.first) != INVALID_TRACK_ID) { dataLen += 17; }
-        std::string lang = getLang(it.first);
-        if (lang.size() && lang != "und"){dataLen += 11 + lang.size();}
-        if (getType(it.first) == "audio") {
-          dataLen += 49;
-        } else if (getType(it.first) == "video") {
-          dataLen += 64;
-        }
+      if (reID && getSourceTrack(it.first) != INVALID_TRACK_ID) { dataLen += 17; }
+      std::string lang = getLang(it.first);
+      if (lang.size() && lang != "und") { dataLen += 11 + lang.size(); }
+      if (getType(it.first) == "audio") { dataLen += 49; }
+      if (getType(it.first) == "video") { dataLen += 64; }
     }
     if (getUUID().size()) { dataLen += 11 + getUUID().size(); }
     return dataLen + 8; // add 8 bytes header
@@ -3816,7 +3815,7 @@ namespace DTSC{
     }
     conn.SendNow("\000\006tracks\340", 9);
     for (const auto & T : tracks) {
-      if (!T.second.parts.getPresent()) { continue; }
+      if (!skipDynamic && !T.second.parts.getPresent()) { continue; }
       if (selectedTracks.size() && !selectedTracks.count(T.first)) { continue; }
       std::string tmp = getTrackIdentifier(T.first, true);
       conn.SendNow(c16(tmp.size()), 2);

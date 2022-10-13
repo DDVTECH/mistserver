@@ -11,27 +11,6 @@ namespace Mist{
     stayLive = true;
     target_rate = 0.0;
     forwardTo = 0;
-    if (config->getString("target").size()){
-      if (!streamName.size()){
-        WARN_MSG("Recording unconnected H264 output to file! Cancelled.");
-        conn.close();
-        return;
-      }
-      if (config->getString("target") == "-"){
-        parseData = true;
-        wantRequest = false;
-        INFO_MSG("Outputting %s to stdout in H264 format", streamName.c_str());
-        return;
-      }
-      if (Util::externalWriter(config->getString("target"), myConn)) {
-        parseData = true;
-        wantRequest = false;
-        INFO_MSG("Recording %s to %s in H264 format", streamName.c_str(),
-                 config->getString("target").c_str());
-      } else {
-        conn.close();
-      }
-    }
   }
 
   void OutH264::onWebsocketConnect() {
@@ -369,8 +348,6 @@ namespace Mist{
     opt["help"] = "Target filename to store H264 file as, or - for stdout.";
     cfg->addOption("target", opt);
   }
-
-  bool OutH264::isRecording(){return config->getString("target").size();}
 
   void OutH264::sendNext(){
     if (keysOnly && !thisPacket.getFlag("keyframe")){return;}

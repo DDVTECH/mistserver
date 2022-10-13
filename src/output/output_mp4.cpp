@@ -1464,7 +1464,7 @@ namespace Mist{
     capa["maxdelay"] = 1500;
     fragSeqNum = 0;
     maxSkipAhead = 0;
-    if (M.getLive()){dataWaitTimeout = 450;}
+    if (M && M.getLive()) { dataWaitTimeout = 450; }
   }
 
   void OutMP4::onWebsocketFrame() {

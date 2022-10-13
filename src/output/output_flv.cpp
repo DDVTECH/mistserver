@@ -59,8 +59,6 @@ namespace Mist{
     cfg->addOption("keyframeonly", opt);
   }
 
-  bool OutFLV::isRecording(){return config->getString("target").size();}
-
   void OutFLV::sendNext(){
     // If there are now more selectable tracks, select the new track and do a seek to the current
     // timestamp

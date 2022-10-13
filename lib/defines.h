@@ -324,6 +324,7 @@ static inline void show_stackframe(){}
 #define ER_WRITE_FAILURE "WRITE_FAILURE"
 #define ER_EXEC_FAILURE "EXEC_FAILURE"
 #define ER_MEMORY "OUT_OF_MEMORY"
+#define ER_INVALID_DTSC "INVALID_DTSC"
 #define ER_SHM_LOST "SHM_LOST"
 #define ER_UNSUPPORTED "UNSUPPORTED"
 #define ER_SEGFAULT "SEGFAULT"

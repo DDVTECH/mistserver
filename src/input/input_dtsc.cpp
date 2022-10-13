@@ -217,12 +217,7 @@ namespace Mist{
   bool InputDTSC::checkArguments(){
     sourceUri = config->getString("input");
     if (!sourceUri.isLocalPath()) { return true; }
-    if (!config->getString("streamname").size()){
-      if (config->getString("output") == "-"){
-        Util::logExitReason(ER_FORMAT_SPECIFIC, "Output to stdout not yet supported");
-        return false;
-      }
-    }else{
+    if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
         Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in player mode not supported");
         return false;

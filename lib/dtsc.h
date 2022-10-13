@@ -358,8 +358,9 @@ namespace DTSC{
 
   class Meta{
   public:
+    Meta() = default;
     Meta(const std::string &_streamName, const DTSC::Scan &src);
-    Meta(const std::string &_streamName = "", bool master = true, bool autoBackOff = true);
+    Meta(const std::string & _streamName, bool master = true, bool autoBackOff = true);
     Meta(const std::string &_streamName, const std::string &fileName);
 
     ~Meta();

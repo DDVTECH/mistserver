@@ -10,6 +10,10 @@ namespace Mist{
     void sendNext();
     void sendHeader();
 
+  private:
+    virtual bool inlineRestartCapable() const { return true; }
+    bool isFileTarget() { return isRecording(); }
+
   protected:
     bool webVTT;
     size_t lastNum;

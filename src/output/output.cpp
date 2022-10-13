@@ -147,6 +147,15 @@ namespace Mist{
       Util::setStreamName(streamName);
     }
 
+    if (!streamName.size()) {
+      input.open(-1, STDIN_FILENO);
+      if (!input) {
+        WARN_MSG("Recording unconnected %s output to file! Cancelled.", capa["name"].asString().c_str());
+        onFail("Unconnected recording output", true);
+      }
+      return;
+    }
+
     /*LTS-START*/
     // If we have a target, scan for trailing ?, remove it, parse into targetParams
     if (config->hasOption("target")){
@@ -249,12 +258,56 @@ namespace Mist{
         Util::setStreamName(streamName);
       }
     }
-    if (streamName.size() < 1){
-      return; // abort - no stream to initialize...
+    if (!streamName.size()) {
+      // Reading from standard input
+      meta.reInit("");
+
+      while (input && config->is_active) {
+        input.spool();
+        if (!input.Received().available(8)) {
+          Util::sleep(100);
+          continue;
+        }
+        if (input.Received().copy(4) != "DTSC") {
+          FAIL_MSG("Received a wrong type of packet - '%s'", input.Received().copy(4).c_str());
+          Util::logExitReason(ER_INVALID_DTSC, "received invalid packet on input: %s", input.Received().copy(4).c_str());
+          config->is_active = false;
+          meta.clear();
+          return;
+        }
+        // Command message
+        std::string toRec = input.Received().copy(8);
+        uint32_t rSize = Bit::btohl(toRec.c_str() + 4);
+        if (!input.Received().available(8 + rSize)) {
+          Util::sleep(100);
+          continue; // abort - not enough data yet
+        }
+        std::string dataPacket = input.Received().remove(8 + rSize);
+        DTSC::Packet metaPack(dataPacket.data(), dataPacket.size());
+        DTSC::Meta nM("", metaPack.getScan());
+        meta.merge(nM, true, false);
+        // Force live mode, for now
+        meta.setLive(true);
+        meta.setVod(false);
+        meta.setBootMsOffset(nM.getBootMsOffset());
+        userSelect.clear();
+        break;
+      }
+      sought = true;
+      isInitialized = true;
+      if (M) { selectDefaultTracks(); }
+      if (!M || !userSelect.size()) {
+        FAIL_MSG("Could not select any tracks from input");
+        Util::logExitReason(ER_INVALID_DTSC, "Could not select any tracks from input");
+        config->is_active = false;
+        meta.clear();
+        return;
+      }
+      return;
     }
     reconnect();
     // if the connection failed, fail
-    if (!meta || streamName.size() < 1){
+    if (!meta) {
       onFail("Could not connect to stream", true);
       return;
     }
@@ -541,7 +594,7 @@ namespace Mist{
       trackSelectionChanged();
       HIGH_MSG("Adding track %zu", *it);
       userSelect[*it].reload(streamName, *it);
-      if (!userSelect[*it]){
+      if (!userSelect[*it] && streamName.size()) {
         WARN_MSG("Could not select track %zu, dropping track", *it);
         newSelects.erase(*it);
         userSelect.erase(*it);
@@ -1801,10 +1854,12 @@ namespace Mist{
     if (isFileTarget()){
       isRecordingToFile = true;
       if (!streamName.size()){
-        WARN_MSG("Recording unconnected %s output to file! Cancelled.", capa["name"].asString().c_str());
-        onFail("Unconnected recording output", true);
-        recEndTrigger();
-        return 2;
+        if (!input) {
+          WARN_MSG("Recording unconnected %s output to file! Cancelled.", capa["name"].asString().c_str());
+          onFail("Unconnected recording output", true);
+          recEndTrigger();
+          return 2;
+        }
       }
       initialize();
       if (!M.getValidTracks().size() || !userSelect.size() || !keepGoing()){
@@ -2354,12 +2409,79 @@ namespace Mist{
   /// Attempts to prepare a new packet for output.
   /// If it returns true and thisPacket evaluates to false, playback has completed.
   /// Could be called repeatedly in a loop if you really really want a new packet.
-  /// \returns true if thisPacket was filled with the next packet.
   /// \returns 0 if a packet was filled, suggested wait time in milliseconds otherwise
   size_t Output::prepareNext(){
+    // Handle reading from standard input, if connected
+    if (input || inputBuffer.size()) {
+      if (needsLookAhead) {
+        uint64_t timeA = 0, timeB = 0;
+        if (inputBuffer.size()) {
+          timeA = inputBuffer.front().getTime();
+          timeB = inputBuffer.back().getTime();
+          if (!input || timeB - timeA > needsLookAhead) {
+            thisPacket = inputBuffer.front();
+            inputBuffer.pop_front();
+          } else {
+            if (input) {
+              thisPacket.reInit(input);
+              if (thisPacket) {
+                if (thisPacket.getVersion() == DTSC::DTCM) { return false; }
+                if (thisPacket.getVersion() == DTSC::DTSC_HEAD) { return false; }
+                inputBuffer.push_back(thisPacket);
+                thisTime = thisPacket.getTime();
+                thisIdx = M.trackIDToIndex(thisPacket.getTrackId());
+
+                char *data;
+                size_t dataLen;
+                thisPacket.getString("data", data, dataLen);
+                meta.update(thisTime, thisPacket.getInt("offset"), thisIdx, dataLen, 0, thisPacket.getFlag("keyframe"));
+              }
+            }
+            return false;
+          }
+        } else {
+          INFO_MSG("Building up buffer... (empty)");
+          if (input) {
+            thisPacket.reInit(input);
+            if (thisPacket) {
+              if (thisPacket.getVersion() == DTSC::DTCM) { return false; }
+              if (thisPacket.getVersion() == DTSC::DTSC_HEAD) { return false; }
+              inputBuffer.push_back(thisPacket);
+              thisTime = thisPacket.getTime();
+              thisIdx = M.trackIDToIndex(thisPacket.getTrackId());
+
+              char *data;
+              size_t dataLen;
+              thisPacket.getString("data", data, dataLen);
+              meta.update(thisTime, thisPacket.getInt("offset"), thisIdx, dataLen, 0, thisPacket.getFlag("keyframe"));
+            }
+          }
+          return false;
+        }
+      } else {
+        thisPacket.reInit(input);
+      }
+      if (!thisPacket) { return false; }
+      if (thisPacket.getVersion() == DTSC::DTCM) { return false; }
+      if (thisPacket.getVersion() == DTSC::DTSC_HEAD) { return false; }
+      thisTime = thisPacket.getTime();
+      thisIdx = M.trackIDToIndex(thisPacket.getTrackId());
+
+      char *data;
+      size_t dataLen;
+      thisPacket.getString("data", data, dataLen);
+      if (!needsLookAhead) {
+        meta.update(thisTime, thisPacket.getInt("offset"), thisIdx, dataLen, 0, thisPacket.getFlag("keyframe"));
+      }
+      INSANE_MSG("Read packet: %" PRIu64 " -> %" PRIu64 "@%" PRIu64 ": %zu", thisPacket.getTrackId(), thisIdx, thisTime,
+                 userSelect.count(thisIdx));
+      return userSelect.count(thisIdx);
+    }
+
     lastReadAttemptWasAtLivePoint = false;
     size_t bufSize = buffer.size();
-    if (!bufSize){
+    if (!bufSize) {
+      // All other (non-stdin) input handled in the rest of the function
       thisPacket.null();
       INFO_MSG("Buffer completely played out");
       return 0;

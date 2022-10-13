@@ -792,55 +792,76 @@ namespace Mist{
   }
 
   void Input::convert(){
-    INFO_MSG("Starting conversion");
     std::string fileName = config->getString("output");
-    if (fileName == "-"){
-      FAIL_MSG("No filename specified, exiting");
+    int outFD = STDOUT_FILENO;
+    if (fileName != "-") { Util::externalWriter(fileName, outFD); }
+    Socket::Connection outData(outFD, -1);
+    INFO_MSG("Starting conversion, writing to %s", fileName.c_str());
+
+    // Create local-only non-shared metadata instance
+    DTSC::Meta outMeta("");
+
+    // Temporarily, force live mode no matter what
+    outMeta.setLive(true);
+    outMeta.setVod(false);
+
+    ////If we're live, the copy will be live without VoD.
+    ////If we're not live, the copy will be VoD without live.
+    // outMeta.setLive(M.getLive());
+    // outMeta.setVod(!M.getLive());
+
+    // Copy valid track properties from original, without content
+    outMeta.merge(M, false, false);
+    std::set<size_t> vTrks = M.getValidTracks();
+    std::map<size_t, uint64_t> lastTimes;
+    for (std::set<size_t>::const_iterator it = vTrks.begin(); it != vTrks.end(); ++it) { lastTimes[*it] = 0; }
+
+    if (outMeta.getLive()) {
+      // If live, write out header without data
+      outMeta.send(outData, true, vTrks, true);
+    } else {
+      // If non-live, create data representation inside header as well
+      FAIL_MSG("Writing DTSC out not yet supported for non-live inputs!");
       return;
     }
-    if (fileName.size() < 5 || fileName.substr(fileName.size() - 5) != ".dtsc"){
-      fileName += ".dtsc";
-    }
-    std::ofstream file(fileName.c_str());
 
-    DTSC::Meta outMeta;
+    size_t pktCount = 0;
 
-    std::set<size_t> validTracks = M.getValidTracks();
-    for (std::set<size_t>::iterator it = validTracks.begin(); it != validTracks.end(); it++){
-      std::string type = M.getType(*it);
-      size_t idx = outMeta.addTrack(M.fragments(*it).getPresent(), M.keys(*it).getPresent(),
-                                    M.parts(*it).getPresent());
-      outMeta.setID(idx, M.getID(*it));
-      outMeta.setType(idx, type);
-      outMeta.setCodec(idx, M.getCodec(*it));
-      outMeta.setInit(idx, M.getInit(*it));
-      outMeta.setLang(idx, M.getLang(*it));
-      if (type == "video"){
-        outMeta.setHeight(idx, M.getHeight(*it));
-        outMeta.setWidth(idx, M.getWidth(*it));
-        outMeta.setFpks(idx, M.getFpks(*it));
-      }
-      if (type == "audio"){
-        outMeta.setRate(idx, M.getRate(*it));
-        outMeta.setSize(idx, M.getSize(*it));
-        outMeta.setChannels(idx, M.getChannels(*it));
+    // If there is a subrip track, handle it first
+    if (hasSrt) {
+      srtSource.clear();
+      srtSource.seekg(0, srtSource.beg);
+      srtPack.null();
+
+      getNextSrt();
+      while (srtPack) {
+        thisTime = srtPack.getTime();
+        thisIdx = srtTrack;
+        if (thisTime < lastTimes[thisIdx]) {
+          WARN_MSG("Packet ordering fault for track %zu: %" PRIu64 " < %" PRIu64, thisIdx, thisTime, lastTimes[thisIdx]);
+        }
+        DTSC::Packet p(srtPack, thisIdx + 1);
+        outData.SendNow(p.getData(), p.getData().size());
+        ++pktCount;
+        lastTimes[srtTrack] = thisTime;
+        getNextSrt();
       }
     }
-    // output to dtsc
-    uint64_t bpos = 0;
 
     seek(0);
     getNext();
     while (thisPacket){
-      outMeta.updatePosOverride(thisPacket, bpos);
-      file.write(thisPacket.getData(), thisPacket.getData().size());
-      bpos += thisPacket.getData().size();
+      if (thisTime < lastTimes[thisIdx]) {
+        WARN_MSG("Packet ordering fault for track %zu: %" PRIu64 " < %" PRIu64, thisIdx, thisTime, lastTimes[thisIdx]);
+      }
+      DTSC::Packet p(thisPacket, thisIdx + 1);
+      outData.SendNow(p.getData(), p.getData().size());
+      ++pktCount;
+      lastTimes[thisIdx] = thisTime;
       getNext();
     }
-    // close file
-    file.close();
-    // Export DTSH to a file or remote target
-    outMeta.toFile(fileName + ".dtsh");
+    INFO_MSG("Reached end of input after %zu packets at time %" PRIu64, pktCount, thisTime);
+    Util::logExitReason(ER_CLEAN_EOF, "reached end of input");
   }
 
   // Fires the `INPUT_ABORT` trigger. Allows overrides to allow parent processes

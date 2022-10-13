@@ -1,13 +1,25 @@
 #include "output_srt.h"
-#include <sstream>
+
 #include <mist/checksum.h>
 #include <mist/defines.h>
 #include <mist/http_parser.h>
+#include <mist/urireader.h>
+
+#include <sstream>
 
 namespace Mist{
   OutSRT::OutSRT(Socket::Connection & conn, Util::Config & _cfg, JSON::Value & _capa) : HTTPOutput(conn, _cfg, _capa) {
     realTime = 0;
+    filter_from = 0;
+    filter_to = 0;
+    index = 0;
+
+    if (config->getString("target").size()) {
+      HTTP::URL target = HTTP::localURIResolver().link(config->getString("target"));
+      webVTT = (target.getExt() == "vtt" || target.getExt() == "webvtt");
+    }
   }
+
   OutSRT::~OutSRT(){}
 
   void OutSRT::init(Util::Config *cfg, JSON::Value & capa) {
@@ -29,6 +41,17 @@ namespace Mist{
     capa["methods"][1u]["hrn"] = "WebVTT subtitle progressive";
     capa["methods"][1u]["priority"] = 9;
     capa["methods"][1u]["url_rel"] = "/$.webvtt";
+
+    capa["push_urls"].append("/*.srt");
+    capa["push_urls"].append("/*.vtt");
+    capa["push_urls"].append("/*.webvtt");
+
+    JSON::Value opt;
+    opt["arg"] = "string";
+    opt["default"] = "";
+    opt["arg_num"] = 1;
+    opt["help"] = "Target filename to store SubRip Text (or WebVTT) file as, or - for stdout.";
+    cfg->addOption("target", opt);
   }
 
   void OutSRT::sendNext(){
@@ -66,12 +89,16 @@ namespace Mist{
   }
 
   void OutSRT::sendHeader(){
-    H.setCORSHeaders();
-    H.SetHeader("Content-Type", (webVTT ? "text/vtt; charset=utf-8" : "text/plain; charset=utf-8"));
-    H.protocol = "HTTP/1.0";
-    H.SendResponse("200", "OK", myConn);
+    if (!isRecording()) {
+      H.Clean();
+      H.setCORSHeaders();
+      H.SetHeader("Content-Type", webVTT ? "text/vtt; charset=utf-8" : "text/plain; charset=utf-8");
+      H.protocol = "HTTP/1.0";
+      H.SendResponse("200", "OK", myConn);
+    }
     if (webVTT){myConn.SendNow("WEBVTT\n\n");}
     sentHeader = true;
+    lastNum = 0;
   }
 
   void OutSRT::onHTTP(){
@@ -105,7 +132,6 @@ namespace Mist{
       H.Clean();
       return;
     }
-    lastNum = 0;
     parseData = true;
     wantRequest = false;
   }

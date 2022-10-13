@@ -72,14 +72,9 @@ namespace Mist{
       Util::logExitReason(ER_FORMAT_SPECIFIC, "Input from stdin not yet supported");
       return false;
     }
-    if (!config->getString("streamname").size()){
-      if (config->getString("output") == "-"){
-        Util::logExitReason(ER_FORMAT_SPECIFIC, "Output to stdout not yet supported");
-        return false;
-      }
-    }else{
+    if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
-        Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in player mode not supported");
+        Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in memory loader mode not supported");
         return false;
       }
       streamName = config->getString("streamname");
@@ -187,8 +182,10 @@ namespace Mist{
     if (M){
       bps = 0;
       std::set<size_t> tracks = M.getValidTracks();
-      for (std::set<size_t>::iterator it = tracks.begin(); it != tracks.end(); it++){bps += M.getBps(*it);}
-      return true;
+      if (tracks.size()) {
+        for (std::set<size_t>::iterator it = tracks.begin(); it != tracks.end(); it++) { bps += M.getBps(*it); }
+        return true;
+      }
     }
 
     meta.reInit(isSingular() ? streamName : "");

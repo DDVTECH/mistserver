@@ -457,9 +457,11 @@ JSON::Value Util::getStreamConfig(const std::string &streamname){
 }
 
 JSON::Value Util::getGlobalConfig(const std::string &optionName){
-  IPC::sharedPage globCfg(SHM_GLOBAL_CONF);
+  bool standalone = getenv("STANDALONE");
+  IPC::sharedPage globCfg(SHM_GLOBAL_CONF, 0, false, !standalone);
   if (!globCfg.mapped){
-    FAIL_MSG("Could not open global configuration options to read setting for '%s'", optionName.c_str());
+    DEBUG_MSG(standalone ? DLVL_MEDIUM : DLVL_FAIL,
+              "Could not open global configuration options to read setting for '%s'", optionName.c_str());
     return JSON::Value();
   }
   Util::RelAccX cfgData(globCfg.mapped);
@@ -1493,6 +1495,7 @@ std::set<size_t> Util::pickTracks(const DTSC::Meta &M, const std::set<size_t> tr
 /// codecs/combinations.
 std::set<size_t> Util::findTracks(const DTSC::Meta &M, const JSON::Value &capa, const std::string &trackType, const std::string &trackVal, const std::string &UA){
   std::set<size_t> validTracks = capa?getSupportedTracks(M, capa, "", UA):M.getValidTracks(true);
+  if (!validTracks.size()) { validTracks = M.getValidTracks(false); }
   // Starts with a "!"? Assume they meant "all,!" instead
   if (trackVal.size() && trackVal[0] == '!') { return pickTracks(M, validTracks, trackType, "all," + trackVal); }
   return pickTracks(M, validTracks, trackType, trackVal);
@@ -1508,7 +1511,9 @@ std::set<size_t> Util::wouldSelect(const DTSC::Meta &M, const std::string &track
 
 std::set<size_t> Util::getSupportedTracks(const DTSC::Meta &M, const JSON::Value &capa,
                                           const std::string &type, const std::string &UA){
+  // Try to get at least 1 non-empty track, if not, allow empty tracks too
   std::set<size_t> validTracks = M.getValidTracks(true);
+  if (!validTracks.size()) { validTracks = M.getValidTracks(false); }
   uint64_t maxLastMs = 0;
   std::set<size_t> toRemove;
   for (std::set<size_t>::iterator it = validTracks.begin(); it != validTracks.end(); it++){
@@ -1635,7 +1640,9 @@ std::set<size_t> Util::wouldSelect(const DTSC::Meta &M, const std::map<std::stri
   }
   /*LTS-END*/
 
+  // Try to get at least 1 non-empty track, if not, allow empty tracks too
   std::set<size_t> validTracks = M.getValidTracks(true);
+  if (!validTracks.size()) { validTracks = M.getValidTracks(false); }
   if (capa){validTracks = getSupportedTracks(M, capa);}
 
   // check which tracks don't actually exist
@@ -1767,6 +1774,15 @@ std::set<size_t> Util::wouldSelect(const DTSC::Meta &M, const std::map<std::stri
   }
 
   HIGH_MSG("Trying to fill: %s", capa["codecs"][bestSoFar].toString().c_str());
+  if (Util::printDebugLevel >= DLVL_MEDIUM) {
+    // print the selected tracks
+    std::stringstream selected;
+    for (std::set<size_t>::iterator it = validTracks.begin(); it != validTracks.end(); it++) {
+      if (it != validTracks.begin()) { selected << ", "; }
+      selected << *it << "(" << M.getCodec(*it) << ")";
+    }
+    MEDIUM_MSG("Valid tracks: %s (%zu)", selected.str().c_str(), result.size());
+  }
 
   std::list<size_t> srtTrks;
   Util::sortTracks(validTracks, M, Util::defaultTrackSortOrder, srtTrks);

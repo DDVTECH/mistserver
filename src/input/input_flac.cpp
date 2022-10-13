@@ -50,12 +50,7 @@ namespace Mist{
       Util::logExitReason(ER_FORMAT_SPECIFIC, "Input from stdin not yet supported");
       return false;
     }
-    if (!config->getString("streamname").size()){
-      if (config->getString("output") == "-"){
-        Util::logExitReason(ER_FORMAT_SPECIFIC, "Output to stdout not yet supported");
-        return false;
-      }
-    }else{
+    if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
         Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in player mode not supported");
         return false;
@@ -260,7 +255,7 @@ namespace Mist{
         HIGH_MSG("process last frame size: %zu", flacBuffer.size());
         thisTime = timestamp;
         thisIdx = tNum;
-        thisPacket.genericFill(timestamp, 0, 0, start, flacBuffer.size(), curPos, false);
+        thisPacket.genericFill(timestamp, 0, tNum, start, flacBuffer.size(), curPos, false);
         flacBuffer.clear();
         stopProcessing = true;
         return;

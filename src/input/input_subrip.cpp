@@ -37,12 +37,7 @@ namespace Mist{
       preRun();
     }
 
-    if (!config->getString("streamname").size()){
-      if (config->getString("output") == "-"){
-        Util::logExitReason(ER_FORMAT_SPECIFIC, "Output to stdout not yet supported");
-        return false;
-      }
-    }else{
+    if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
         Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in player mode not supported");
         return false;
@@ -56,8 +51,9 @@ namespace Mist{
       Util::logExitReason(ER_READ_START_FAILURE, "Reading header for '%s' failed: Could not open input stream", config->getString("input").c_str());
       return false;
     }
+    meta.reInit(isSingular() ? streamName : "");
     size_t idx = meta.addTrack();
-    meta.setID(idx, 1);
+    meta.setID(idx, 0);
     meta.setType(idx, "meta");
     meta.setCodec(idx, "subtitle");
 
@@ -70,6 +66,7 @@ namespace Mist{
   }
 
   void InputSubRip::getNext(size_t idx){
+    size_t beforePos = fileSource.tellg();
     thisPacket.null();
     std::string line;
 
@@ -80,24 +77,18 @@ namespace Mist{
     std::string data;
 
     while (std::getline(fileSource, line)){// && !line.empty()){
-
-      INFO_MSG("");
-      INFO_MSG("reading line: %s", line.c_str());
-
       if (line.size() >= 7 && line.substr(0, 7) == "WEBVTT"){
         vtt = true;
         std::getline(fileSource, line);
         lineNr++;
       }
-
       lineNr++;
 
-      INFO_MSG("linenr: %d", lineNr);
       if (line.empty() || (line.size() == 1 && line.at(0) == '\r')){
         static JSON::Value thisPack;
         thisPack.null();
-        thisPack["trackid"] = 1;
-        thisPack["bpos"] = fileSource.tellg();
+        thisPack["trackid"] = 0;
+        thisPack["bpos"] = beforePos;
         thisPack["data"] = data;
         thisPack["index"] = index;
         thisPack["time"] = timestamp;
@@ -106,6 +97,8 @@ namespace Mist{
         // Write the json value to lastpack
         std::string tmpStr = thisPack.toNetPacked();
         thisPacket.reInit(tmpStr.data(), tmpStr.size());
+        thisIdx = 0;
+        thisTime = thisPacket.getTime();
         lineNr = 0;
         if (vtt){lineNr++;}
         return;
@@ -137,6 +130,8 @@ namespace Mist{
     thisPacket.null();
   }
 
-  void InputSubRip::seek(uint64_t seekTime, size_t idx){fileSource.seekg(0, fileSource.beg);}
-
+  void InputSubRip::seek(uint64_t seekTime, size_t idx) {
+    fileSource.clear();
+    fileSource.seekg(0, fileSource.beg);
+  }
 }// namespace Mist

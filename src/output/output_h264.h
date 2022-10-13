@@ -25,8 +25,8 @@ namespace Mist{
     Util::ResizeablePointer webBuf;
 
   private:
-    bool isRecording();
     bool keysOnly;
+    bool isFileTarget() { return isRecording(); }
   };
 }// namespace Mist
 

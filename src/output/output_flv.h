@@ -12,7 +12,6 @@ namespace Mist{
   private:
     virtual bool inlineRestartCapable() const{return true;}
     FLV::Tag tag;
-    bool isRecording();
     bool isFileTarget(){return isRecording();}
   };
 }// namespace Mist

@@ -53,6 +53,10 @@ bool AnalyserH264::parsePacket(){
       INFO_MSG("Frame rate undetermined - assuming 25 FPS");
     }
   }
+  if (detail >= 8) {
+    std::cout << "Raw bytes:" << std::endl;
+    Util::hexDump(std::cout, dataBuffer.data(), size, 0, true);
+  }
   dataBuffer.erase(0, size); // erase the NAL unit we just read
   prePos += size;
   ///\TODO update mediaTime with current timestamp

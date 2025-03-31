@@ -15,6 +15,14 @@
 #endif
 
 #ifdef PROXYING_SRT
+
+#define PROXYLIST_FIELDS                                                                         \
+  {                                                                                              \
+    {"local", RAX_STRING, sizeof(sockaddr_in6)}, {"remote", RAX_STRING, sizeof(sockaddr_in6)}, { \
+      "pid", RAX_64UINT                                                                          \
+    }                                                                                            \
+  }
+
 class proxyConnectionDetails {
   public:
     Socket::Address local;
@@ -26,7 +34,8 @@ void retrieveProxyList(Socket::UDPConnection & udpSrv,
                        std::map<Socket::Address, proxyConnectionDetails> & proxyConnections) {
   IPC::sharedPage proxyListPage;
   char pageName[NAME_BUFFER_SIZE];
-  std::string boundStr = Socket::Address(udpSrv.getLocalAddr()).toString();
+  const Socket::Address & boundAddr = udpSrv.getBoundAddr();
+  std::string boundStr = boundAddr.host() + '_' + std::to_string(boundAddr.port());
   Util::replace(boundStr, ":", "_");
   snprintf(pageName, NAME_BUFFER_SIZE, SHM_PROXY_LIST_NAME, boundStr.c_str());
 
@@ -52,16 +61,22 @@ void stashProxyList(Socket::UDPConnection & udpSrv,
                     std::map<Socket::Address, proxyConnectionDetails> & proxyConnections) {
   IPC::sharedPage proxyListPage;
   char pageName[NAME_BUFFER_SIZE];
-  std::string boundStr = udpSrv.getLocalAddr().toString();
+  const Socket::Address & boundAddr = udpSrv.getBoundAddr();
+  std::string boundStr = boundAddr.host() + '_' + std::to_string(boundAddr.port());
   Util::replace(boundStr, ":", "_");
   snprintf(pageName, NAME_BUFFER_SIZE, SHM_PROXY_LIST_NAME, boundStr.c_str());
-  proxyListPage.init(pageName, proxyConnections.size() * PROXY_LIST_RECORDSIZE, true);
+  if (proxyConnections.empty()) { return; }
+
+  size_t prxLstHdrSize = 0, prxLstRecSize = 0;
+  Util::RelAccX::calcSizes(PROXYLIST_FIELDS, prxLstHdrSize, prxLstRecSize);
+
+  proxyListPage.init(pageName, prxLstHdrSize + proxyConnections.size() * prxLstRecSize, true);
+  if (!proxyListPage.mapped) { return; }
 
   Util::RelAccX proxyList(proxyListPage.mapped, false);
-  proxyList.addField("local", RAX_STRING, sizeof(sockaddr_in6));
-  proxyList.addField("remote", RAX_STRING, sizeof(sockaddr_in6));
-  proxyList.addField("pid", RAX_64UINT);
+  proxyList.addFields(PROXYLIST_FIELDS);
   proxyList.setReady();
+  proxyList.setRCount(proxyConnections.size());
 
   Util::RelAccXFieldData localField = proxyList.getFieldData("local");
   Util::RelAccXFieldData remoteField = proxyList.getFieldData("remote");
@@ -78,22 +93,18 @@ void stashProxyList(Socket::UDPConnection & udpSrv,
   proxyListPage.master = false;
 }
 
-/// Generates an address in the range 127.[4-254].[4-254].[4-254]:[1028-65278]. Valid addresses
-/// are in the range 127.[1-254].[1-254].[1-254]:[1024-65535] and as as the port is made up of two
-/// bytes, setting the higher byte to '00000100' sets the port to at least 1024. As a shorthand,
-/// we simply generate all bytes to be at least (decimal) 4 to obtain a valid address.
-int generateChildAddressInRange(Socket::Address & newLocalAddrStr) {
-  char bytes[5], addr[20];
-  for (size_t i = 0; i < 5; ++i) {
-    do { Util::getRandomBytes(&bytes[i], 1); } while (bytes[i] < 4 || bytes[i] > 254);
+static Socket::Address getProxyAddr(const Socket::Address & bound) {
+  Socket::Address ret = Socket::getRandomIP(bound.family() == AF_INET6 ? "::1/128" : "127.0.0.1/8");
+  if (bound.isWildcard()) {
+    // A dual-stack socket bound to an IPv4-mapped wildcard can't reach ::1, use mapped 127.0.0.1/8 instead
+    if (bound.is4in6()) { ret = Socket::getRandomIP("::ffff:127.0.0.1/104"); }
+    return ret;
   }
-  int n_overflow = snprintf(addr, 20, "127.%" PRIu8 ".%" PRIu8 ".%" PRIu8, bytes[0], bytes[1], bytes[2]);
-  if (n_overflow > 20 || n_overflow < 0) {
-    FAIL_MSG("Failed to get a local address for the child process");
-    return 1;
-  }
-  newLocalAddrStr = Socket::getAddrs(addr, Bit::btohs(bytes + 3)).front();
-  return 0;
+  // Specific interface: same IP as the listener, random port
+  uint16_t port = ret.port();
+  ret = bound;
+  ret.setPort(port);
+  return ret;
 }
 #endif
 
@@ -162,8 +173,13 @@ namespace Mist {
         std::string internalAddr = internalAddrEnv;
         std::string internalIP = internalAddr.substr(0, internalAddr.rfind(':'));
         std::string internalPort = internalAddr.substr(internalAddr.rfind(':') + 1);
+        // IPv6 addresses come as [host]:port
+        if (internalIP.size() > 1 && internalIP[0] == '[' && internalIP[internalIP.size() - 1] == ']') {
+          internalIP = internalIP.substr(1, internalIP.size() - 2);
+        }
         udpSrv = new Socket::UDPConnection();
         udpSrv->bind(atoi(internalPort.c_str()), internalIP);
+        udpSrv->setDestination(*remoteAddr.begin());
       } else {
         udpSrv = new Socket::UDPConnection(*remoteAddr.begin(), *localAddr.begin());
         udpSrv->connect();
@@ -434,6 +450,10 @@ namespace Mist {
       M["stability"] = 6;
       M["cpu_server"] = 3;
       M["permissibility"] = 5;
+#ifdef PROXYING_SRT
+      // Proxying produces two extra copies of the data
+      M["cpu_server"] = 1;
+#endif
     }
 
     capa["optional"]["streamname"]["name"] = "Stream";
@@ -961,8 +981,7 @@ namespace Mist {
               conf.fillEffectiveArgs(newArgs);
 
 #ifdef PROXYING_SRT
-              Socket::Address localProxAddr;
-              if (generateChildAddressInRange(localProxAddr)) continue; // function returns 1 on fail
+              Socket::Address localProxAddr = getProxyAddr(udpSrv.getBoundAddr());
               setenv("MIST_INTL_UDP", localProxAddr.toString().c_str(), 1);
 #endif
               // Create child process with default fdOut/fdErr and fdIn as /dev/null/

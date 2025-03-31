@@ -1,6 +1,8 @@
 #pragma once
 
 #include "output_http.h"
+#include "output_webrtc_srtp.h"
+
 #include <mist/certificate.h>
 #include <mist/h264.h>
 #include <mist/http_parser.h>
@@ -9,11 +11,15 @@
 #include <mist/socket.h>
 #include <mist/stun.h>
 #include <mist/websocket.h>
+
 #include <fstream>
-#include "output_webrtc_srtp.h"
 
 #ifdef WITH_DATACHANNELS
-  #include <usrsctp.h>
+#include <usrsctp.h>
+#endif
+
+#if defined(_WIN32) || defined(__CYGWIN__)
+#define PROXYING_WEBRTC
 #endif
 
 #define NACK_BUFFER_SIZE 1024
@@ -81,6 +87,9 @@ namespace Mist{
     std::map<std::string, uint16_t> dataChannels;
 #endif
     Socket::UDPConnection* udpSock;
+#ifdef PROXYING_WEBRTC
+    Socket::Address trueRemote; ///< Real address of the remote when proxying, empty otherwise.
+#endif
     SRTPReader srtpReader; ///< Used to unprotect incoming RTP and RTCP data. Uses the keys that
                            ///< were exchanged with DTLS.
     SRTPWriter srtpWriter; ///< Used to protect our RTP and RTCP data when sending data to another

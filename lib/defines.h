@@ -218,7 +218,6 @@ static inline void show_stackframe(){}
 // End new meta
 
 #define SHM_PROXY_LIST_NAME "/MstUDPProxy%s" //%s address info
-#define PROXY_LIST_RECORDSIZE 100
 
 #define INPUT_USER_INTERVAL 250
 

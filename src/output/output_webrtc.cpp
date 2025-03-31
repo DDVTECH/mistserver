@@ -11,11 +11,118 @@
 #include <ifaddrs.h> // ifaddr, listing ip addresses.
 #include <netdb.h> // ifaddr, listing ip addresses.
 #include <stdarg.h>
+#include <vector>
+
 /*
 This file handles both input and output, and can operate in WHIP/WHEP as well as WebSocket signaling mode.
 In case of WHIP/WHEP: the Socket is closed after signaling has happened and the keepGoing function
   is overridden to handle this case
 */
+
+#ifdef PROXYING_WEBRTC
+#define PROXY_IDLE_TIMEOUT 30000 ///< Drop proxy entries that forwarded nothing for this many ms
+#define PROXYLIST_FIELDS                           \
+  {{"key", RAX_128STRING},                         \
+   {"remote", RAX_STRING, sizeof(sockaddr_in6)},   \
+   {"local", RAX_STRING, sizeof(sockaddr_in6)},    \
+   {"internal", RAX_STRING, sizeof(sockaddr_in6)}, \
+   {"tochild", RAX_UINT, 1}}
+
+/// Sends announcements over loopback, children are joined here on the 224.0.0.224 group.
+static void sendMulticastViaLoopback(Socket::UDPConnection & s) {
+  in_addr loIf;
+  loIf.s_addr = htonl(INADDR_LOOPBACK);
+  if (setsockopt(s.getSock(), IPPROTO_IP, IP_MULTICAST_IF, (char *)&loIf, sizeof(loIf))) {
+    WARN_MSG("Could not set multicast interface to loopback: %s", strerror(errno));
+  }
+}
+
+class Proxy {
+  public:
+    Socket::Address remote, local, internal;
+    bool toChild; ///< True for peer -> child traffic, false for child -> peer traffic
+    uint64_t lastSeen; ///< Time of the last forwarded packet
+};
+
+/// Shared page name for the proxy list of the socket bound by udpSrv
+static std::string proxyListName(const Socket::Address & boundAddr) {
+  std::string boundStr = boundAddr.host() + '_' + std::to_string(boundAddr.port());
+  Util::replace(boundStr, ":", "_");
+  char pageName[NAME_BUFFER_SIZE];
+  snprintf(pageName, NAME_BUFFER_SIZE, SHM_PROXY_LIST_NAME, boundStr.c_str());
+  return pageName;
+}
+
+/// Retrieves the proxy list of connections to children
+static void retrieveProxyList(Socket::UDPConnection & udpSrv, std::map<std::string, Proxy> & proxyConnections) {
+  IPC::sharedPage proxyListPage(proxyListName(udpSrv.getBoundAddr()), 0, false, false);
+  Util::RelAccX proxyList(proxyListPage.mapped, false);
+  if (proxyList.isReady()) {
+    Util::RelAccXFieldData key = proxyList.getFieldData("key");
+    Util::RelAccXFieldData remote = proxyList.getFieldData("remote");
+    Util::RelAccXFieldData local = proxyList.getFieldData("local");
+    Util::RelAccXFieldData internal = proxyList.getFieldData("internal");
+    Util::RelAccXFieldData toChild = proxyList.getFieldData("tochild");
+    uint64_t now = Util::bootMS();
+    for (size_t i = proxyList.getDeleted(); i < proxyList.getEndPos(); ++i) {
+      Proxy & p = proxyConnections[proxyList.getPointer(key, i)];
+      p.remote = proxyList.getPointer(remote, i);
+      p.local = proxyList.getPointer(local, i);
+      p.internal = proxyList.getPointer(internal, i);
+      p.toChild = proxyList.getInt(toChild, i);
+      p.lastSeen = now;
+    }
+  }
+  proxyListPage.master = true;
+}
+
+/// Stores the proxy list of connections to children in shared memory
+static void stashProxyList(Socket::UDPConnection & udpSrv, std::map<std::string, Proxy> & proxyConnections) {
+  if (proxyConnections.empty()) { return; }
+
+  size_t prxLstHdrSize = 0, prxLstRecSize = 0;
+  Util::RelAccX::calcSizes(PROXYLIST_FIELDS, prxLstHdrSize, prxLstRecSize);
+
+  IPC::sharedPage proxyListPage(proxyListName(udpSrv.getBoundAddr()), prxLstHdrSize + proxyConnections.size() * prxLstRecSize, true);
+  if (!proxyListPage.mapped) { return; }
+
+  Util::RelAccX proxyList(proxyListPage.mapped, false);
+  proxyList.addFields(PROXYLIST_FIELDS);
+  proxyList.setReady();
+  proxyList.setRCount(proxyConnections.size());
+
+  Util::RelAccXFieldData key = proxyList.getFieldData("key");
+  Util::RelAccXFieldData remote = proxyList.getFieldData("remote");
+  Util::RelAccXFieldData local = proxyList.getFieldData("local");
+  Util::RelAccXFieldData internal = proxyList.getFieldData("internal");
+  Util::RelAccXFieldData toChild = proxyList.getFieldData("tochild");
+  size_t idx = 0;
+  for (const auto & p : proxyConnections) {
+    proxyList.setString(key, p.first, idx);
+    proxyList.setString(remote, std::string(p.second.remote, p.second.remote.size()), idx);
+    proxyList.setString(local, std::string(p.second.local, p.second.local.size()), idx);
+    proxyList.setString(internal, std::string(p.second.internal, p.second.internal.size()), idx);
+    proxyList.setInt(toChild, p.second.toChild, idx);
+    ++idx;
+  }
+  proxyList.addRecords(idx);
+  proxyListPage.master = false;
+}
+
+/// Removes proxy entries that have not forwarded anything for PROXY_IDLE_TIMEOUT ms.
+/// Returns the delay until the next prune, for use as an event loop interval.
+static size_t pruneProxyList(std::map<std::string, Proxy> & proxyConnections) {
+  uint64_t now = Util::bootMS();
+  for (auto it = proxyConnections.begin(); it != proxyConnections.end();) {
+    if (now - it->second.lastSeen > PROXY_IDLE_TIMEOUT) {
+      it = proxyConnections.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  return 5000;
+}
+#endif
 
 namespace Mist{
 
@@ -230,6 +337,9 @@ namespace Mist{
       }
       Socket::Address & mcAddr = *mcAddrs.begin();
       sndr = new Socket::UDPConnection(mcAddr, mcAddr.size(), 0, 0);
+#ifdef PROXYING_WEBRTC
+      sendMulticastViaLoopback(*sndr);
+#endif
     }
 
     Socket::UDPConnection lstn;
@@ -255,10 +365,34 @@ namespace Mist{
       }
     }
     lstn.setMulticastTTL(1);
+
     // Listen for STUN connections here
     Util::Procs::socketList.insert(0);
-    ev.addSocket(0, [&lstn, &sndr, &sndBuf](void *){
-      while (lstn.Receive()){
+
+#ifdef PROXYING_WEBRTC
+    std::map<std::string, Proxy> proxies;
+    retrieveProxyList(lstn, proxies);
+    ev.addSocket(0, [&lstn, &sndr, &sndBuf, &proxies](void *) {
+      while (lstn.Receive()) {
+        Socket::Address rAddr(lstn.getRemoteAddr());
+        Socket::Address lAddr(lstn.getLocalAddr());
+
+        // Forward everything (STUN included) for known proxied connections
+        std::string key = rAddr.toString() + lAddr.toString();
+        auto iter = proxies.find(key);
+
+        if (iter != proxies.end()) {
+          iter->second.lastSeen = Util::bootMS();
+          lstn.setAddresses(iter->second.internal, iter->second.internal.size(), iter->second.local, iter->second.local.size());
+          lstn.SendNow(lstn.data, lstn.data.size());
+
+          // Traffic coming from a child only needs forwarding, never an announce
+          if (!iter->second.toChild) { continue; }
+        }
+#else
+    ev.addSocket(0, [&lstn, &sndr, &sndBuf](void *) {
+      while (lstn.Receive()) {
+#endif
         // Ignore non-STUN messages
         uint8_t fb = (uint8_t)lstn.data[0];
         if (fb >= 2){continue;}
@@ -271,6 +405,8 @@ namespace Mist{
           if (colon != std::string::npos) { unameAttr.erase(colon); }
           if (unameAttr.size() > 16) { unameAttr.erase(16); }
           sndBuf.assign(unameAttr);
+
+#ifndef PROXYING_WEBRTC // normal case: remote=remote, local=local
           const Socket::Address & rAddr = lstn.getRemoteAddr();
           uint8_t aLen = rAddr.size();
           sndBuf.append(&aLen, 1);
@@ -279,19 +415,64 @@ namespace Mist{
           uint8_t lLen = lAddr.size();
           sndBuf.append(&lLen, 1);
           sndBuf.append(lAddr, lLen);
-          HIGH_MSG("STUN: user=%s Local=%s Remote=%s", unameAttr.c_str(), Socket::Address(lAddr).toString().c_str(),
-                   Socket::Address(rAddr).toString().c_str());
+          HIGH_MSG("STUN: user=%s Local=%s Remote=%s", unameAttr.c_str(), lAddr.toString().c_str(), rAddr.toString().c_str());
+#else // proxy case: remote=local,  local=internal
+      // Each proxied connection gets its own internal address on the child side
+          Socket::Address iAddr;
+          Socket::Address oAddr = lAddr;
+          if (iter != proxies.end()) {
+            iAddr = iter->second.internal;
+            lAddr = iter->second.local;
+          } else if (oAddr.family() == AF_INET6) {
+            // Use ::1, not 127.0.0.1: the children's announce sockets are bound to 127.0.0.1
+            iAddr = Socket::getRandomIP("::1/128");
+            sockaddr_in6 *l6 = (sockaddr_in6 *)(sockaddr *)lAddr;
+            l6->sin6_addr = in6addr_loopback;
+            l6->sin6_scope_id = 0;
+          } else {
+            // IPv4-only: use the local IP, Windows rejects other 127.x addresses as send source
+            iAddr = Socket::getRandomIP(oAddr.host() + "/32");
+          }
+
+          uint8_t lLen = lAddr.size();
+          sndBuf.append(&lLen, 1);
+          sndBuf.append(lAddr, lLen);
+
+          uint8_t iLen = iAddr.size();
+          sndBuf.append(&iLen, 1);
+          sndBuf.append(iAddr, iLen);
+
+          uint8_t rLen = rAddr.size();
+          sndBuf.append(&rLen, 1);
+          sndBuf.append(rAddr, rLen);
+
+          if (iter == proxies.end()) {
+            HIGH_MSG("New proxy; remote=%s local=%s internal=%s", rAddr.toString().c_str(), lAddr.toString().c_str(),
+                     iAddr.toString().c_str());
+            std::string keyfwd = rAddr.toString() + oAddr.toString();
+            std::string keyret = iAddr.toString() + lAddr.toString();
+            uint64_t now = Util::bootMS();
+            proxies.emplace(keyfwd, Proxy{rAddr, lAddr, iAddr, true, now});
+            proxies.emplace(keyret, Proxy{iAddr, oAddr, rAddr, false, now});
+          }
+#endif
           sndr->SendNow(sndBuf, sndBuf.size());
         }
       }
     }, 0);
+#ifdef PROXYING_WEBRTC
+    ev.addInterval([&proxies]() { return pruneProxyList(proxies); }, 5000);
+#endif
     // Loop while we should be looping
     while (conf.is_active && lstn){ev.await(10000);}
     sndr->close();
     delete sndr;
     Util::Procs::socketList.erase(0);
-    // Close the socket if not restarting
-    if (!conf.is_restarting){lstn.close();}
+    // Do not close the socket if not restarting
+    if (conf.is_restarting) { lstn.drop(); }
+#ifdef PROXYING_WEBRTC
+    if (conf.is_restarting) { stashProxyList(lstn, proxies); }
+#endif
   }
 
   OutWebRTC::OutWebRTC(Socket::Connection & myConn, Util::Config & _cfg, JSON::Value & _capa)
@@ -581,6 +762,10 @@ namespace Mist{
       M["permissibility"] = 4;
       M["nobframes"] = true;
       M["abr"] = true;
+#ifdef PROXYING_WEBRTC
+      // Proxying produces two extra copies of the data
+      M["cpu_server"] = 3;
+#endif
     }
     { // WHIP/WHEP playback method
       JSON::Value & M = capa["methods"].append();
@@ -597,6 +782,10 @@ namespace Mist{
       M["permissibility"] = 4;
       M["nobframes"] = true;
       M["abr"] = true;
+#ifdef PROXYING_WEBRTC
+      // Proxying produces two extra copies of the data
+      M["cpu_server"] = 3;
+#endif
     }
 
     capa["optional"]["preferredvideocodec"]["name"] = "Preferred video codecs";
@@ -910,6 +1099,9 @@ namespace Mist{
           }
           Socket::Address mcAddr = *mcAddrs.begin();
           Socket::UDPConnection sndr(mcAddr, mcAddr.size(), 0, 0);
+#ifdef PROXYING_WEBRTC
+          sendMulticastViaLoopback(sndr);
+#endif
           sndr.SendNow(path);
         }
         H.setCORSHeaders();
@@ -975,7 +1167,7 @@ namespace Mist{
             INFO_MSG("Disabling automatic playback rate control");
             maxSkipAhead = 1;//disable automatic rate control
           }
-          H.StartResponse("201", "Created", req, myConn);
+          H.StartResponse("201", "Created", req, myConn, true);
           H.Chunkify(sdpAnswer.toString(), myConn);
           H.Chunkify(0, 0, myConn);
           myConn.close();
@@ -1495,7 +1687,12 @@ namespace Mist{
       return;
     }
 
+#ifdef PROXYING_WEBRTC
+    // Winsock cannot bind to a multicast address; join on loopback only
+    udpPort = mainSocket.bind(config->getInteger("port"), "224.0.0.224", "127.0.0.1");
+#else
     udpPort = mainSocket.bind(config->getInteger("port"), "224.0.0.224");
+#endif
     if (!udpPort){
       WARN_MSG("Cannot bind to multicast announce address: aborting");
       return;
@@ -1556,7 +1753,6 @@ namespace Mist{
         }
       }
     }
-
 
     // this is necessary so that we can get the remote IP when creating STUN replies.
     mainSocket.allocateDestination();
@@ -1626,6 +1822,18 @@ namespace Mist{
         Socket::Address remoteAddr(mainSocket.data + 17, lenRemote);
         Socket::Address localAddr(mainSocket.data + 18 + lenRemote, lenLocal);
 
+#ifdef PROXYING_WEBRTC
+        // Bind localAddr, talk to the parent at remoteAddr; trueRemote is the real peer
+        size_t offset = 18 + lenRemote + lenLocal;
+        size_t lenTrueRemote = mainSocket.data.size() > offset ? (uint8_t)mainSocket.data[offset] : 0;
+        if (lenTrueRemote && mainSocket.data.size() < offset + 1 + lenTrueRemote) {
+          WARN_MSG("Truncated announce for %s: %zu bytes, need %zu", usr.c_str(), (size_t)mainSocket.data.size(),
+                   offset + 1 + lenTrueRemote);
+          continue;
+        }
+        Socket::Address trueRemote(mainSocket.data + offset + 1, lenTrueRemote);
+#endif
+
         // Check if we already have a socket handling this exact connection, if so, don't create a new one
         {
           bool existsAlready = false;
@@ -1668,6 +1876,9 @@ namespace Mist{
         int sockNo = s->getSock();
         WebRTCSocket & wSock = sockets[sockNo];
         wSock.udpSock = s;
+#ifdef PROXYING_WEBRTC
+        wSock.trueRemote = trueRemote;
+#endif
 
         if (packetLog.is_open()){
           packetLog << "[" << Util::bootMS() << "]Connected socket " << sockNo << " for: " << localAddr << " <-> "
@@ -2030,7 +2241,11 @@ namespace Mist{
   }
 
   void OutWebRTC::handleReceivedSTUNPacket(WebRTCSocket &wSock){
+#ifdef PROXYING_WEBRTC
+    const Socket::Address remoteAddr(wSock.trueRemote ? wSock.trueRemote : wSock.udpSock->getRemoteAddr());
+#else
     const Socket::Address remoteAddr(wSock.udpSock->getRemoteAddr());
+#endif
     const STUN::Packet stunMsg(wSock.udpSock->data, wSock.udpSock->data.size());
     if (packetLog.is_open()) {
       packetLog << "[" << Util::bootMS() << "]<-STUN (" << remoteAddr << ") " << stunMsg.toString() << std::endl;

@@ -53,9 +53,8 @@ namespace Mist{
     // Last timestamp we inserted custom audio / silence
     uint64_t lastAudioInserted;
     // Info on AAC file (including headers and such)
-    uint64_t customAudioSize;
     uint64_t customAudioIterator;
-    char *customAudioFile;
+    Util::ResizeablePointer customAudio;
     // Info on current ADTS frame
     aac::adts currentFrameInfo;
     uint64_t currentFrameTimestamp;

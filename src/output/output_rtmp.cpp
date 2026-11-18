@@ -95,7 +95,6 @@ namespace Mist {
     hasSilence = false;
     lastAudioInserted = 0;
     hasCustomAudio = false;
-    customAudioSize = 0;
     customAudioIterator = 0;
     currentFrameTimestamp = 0;
     lastAck = Util::bootSecs();
@@ -109,6 +108,9 @@ namespace Mist {
     //Switch realtime tracking system to mode where it never skips ahead, but only changes playback speed
     maxSkipAhead = 0;
     if (config->getString("target").size() && config->getString("target") != "-") {
+      if (targetParams.count("replace_audio") && targetParams["replace_audio"].size()) {
+        targetParams["audio"] = "none";
+      }
       startPushOut("");
     } else {
       setBlocking(true);
@@ -789,20 +791,27 @@ namespace Mist {
     // Set iterator to start of next frame
     customAudioIterator += currentFrameInfo.getCompleteSize();
     // Loop the audio
-    if (customAudioIterator >= customAudioSize)
+    if (customAudioIterator + 5 >= customAudio.size()) {
       customAudioIterator = 0;
-
-    // Confirm syncword (= FFF)
-    if (customAudioFile[customAudioIterator] != 0xFF || ( customAudioFile[customAudioIterator + 1] & 0xF0) != 0xF0 ){
-      WARN_MSG("Invalid sync word at start of header. Will probably read garbage...");
+      if (customAudioIterator + 5 >= customAudio.size()) { return; }
     }
 
-    uint64_t frameSize = (((customAudioFile[customAudioIterator + 3] & 0x03) << 11) 
-                        | ( customAudioFile[customAudioIterator + 4] << 3)
-                        |(( customAudioFile[customAudioIterator + 5] >> 5) & 0x07));
-    aac::adts adtsPack(customAudioFile + customAudioIterator, frameSize);
+    // Confirm syncword (= FFF)
+    if (customAudio[customAudioIterator] != 0xFF || (customAudio[customAudioIterator + 1] & 0xF0) != 0xF0) {
+      WARN_MSG("Invalid sync word at start of header. Will probably read garbage...");
+      return;
+    }
+
+    uint64_t frameSize = (((customAudio[customAudioIterator + 3] & 0x03) << 11) |
+                          (customAudio[customAudioIterator + 4] << 3) | ((customAudio[customAudioIterator + 5] >> 5) & 0x07));
+    if (customAudioIterator + frameSize > customAudio.size()) {
+      WARN_MSG("Reading past end of AAC file; aborting");
+      return;
+    }
+    aac::adts adtsPack(customAudio + customAudioIterator, frameSize);
     if (!adtsPack){
-      WARN_MSG("Could not parse ADTS package. Will probably read garbage..."); 
+      WARN_MSG("Could not parse ADTS package. Will probably read garbage...");
+      return;
     }
     // Update internal variables
     currentFrameInfo = adtsPack;
@@ -818,19 +827,24 @@ namespace Mist {
         return;
       }
       // Re-init currentFrameInfo
-      WARN_MSG("File contains invalid ADTS frame. Resetting filePos to 0 and throwing this data...");
-      customAudioSize = customAudioIterator;
+      WARN_MSG("File contains invalid ADTS frame. Resetting filePos to 0");
       customAudioIterator = 0;
+      if (customAudioIterator + 5 >= customAudio.size()) { return; }
       // NOTE that we do not reset the timestamp to prevent eternal loops
       
       // Confirm syncword (= FFF)
-      if (customAudioFile[customAudioIterator] != 0xFF || ( customAudioFile[customAudioIterator + 1] & 0xF0) != 0xF0 ){
+      if (customAudio[customAudioIterator] != 0xFF || (customAudio[customAudioIterator + 1] & 0xF0) != 0xF0) {
         WARN_MSG("Invalid sync word at start of header. Invalid input file!");
         return;
       }
 
-      uint64_t frameSize = (((customAudioFile[customAudioIterator + 3] & 0x03) << 11) | ( customAudioFile[customAudioIterator + 4] << 3) | (( customAudioFile[customAudioIterator + 5] >> 5) & 0x07));
-      aac::adts adtsPack(customAudioFile + customAudioIterator, frameSize);
+      uint64_t frameSize = (((customAudio[customAudioIterator + 3] & 0x03) << 11) |
+                            (customAudio[customAudioIterator + 4] << 3) | ((customAudio[customAudioIterator + 5] >> 5) & 0x07));
+      if (customAudioIterator + frameSize > customAudio.size()) {
+        WARN_MSG("Reading past end of AAC file; aborting");
+        return;
+      }
+      aac::adts adtsPack(customAudio + customAudioIterator, frameSize);
       if (!adtsPack){
         WARN_MSG("Could not parse ADTS package. Invalid input file!");
         return;
@@ -932,6 +946,7 @@ namespace Mist {
         tmpData[i] = tmpBuf[i-2];
 
       myConn.SendNow(tmpData, aacPacketSize);
+      free(tmpData);
       // Update internal variables
       RTMPStream::snd_cnt += header_len+aacPacketSize;
       myConn.setBlocking(false);
@@ -1290,8 +1305,6 @@ namespace Mist {
     int prevPos = 0;
     // Used to read a custom AAC file 
     HTTP::URIReader inAAC;
-    char *tempBuffer;
-    size_t bytesRead;
 
     for (const auto & it : userSelect) {
       selectedTracks.insert(it.first);
@@ -1407,7 +1420,7 @@ namespace Mist {
       }
     }
     // Insert silent init data if audio set to silent or loop a custom AAC file
-    audioParameterBuffer = targetParams["audio"];
+    audioParameterBuffer = targetParams["replace_audio"];
     HIGH_MSG("audioParameterBuffer: %s", audioParameterBuffer.c_str());
     // Read until we find a , or end of audioParameterBuffer
     for (std::string::size_type i = 0; i < audioParameterBuffer.size(); i++){
@@ -1430,16 +1443,12 @@ namespace Mist {
         else{
           inAAC.open(audioParameter);
           if (inAAC && !inAAC.isEOF()){
-              inAAC.readAll(tempBuffer, bytesRead);
-              customAudioSize = bytesRead;
-              // Copy to buffer since inAAC will be closed soon...
-              customAudioFile = (char*)malloc(bytesRead);
-              memcpy(customAudioFile, tempBuffer, bytesRead);
-              hasCustomAudio = true;
-              customAudioIterator = 0;
-              break;
-          }
-          else{
+            inAAC.readAll(customAudio);
+            // Copy to buffer since inAAC will be closed soon...
+            hasCustomAudio = customAudio.size();
+            customAudioIterator = 0;
+            break;
+          } else {
             INFO_MSG("Could not parse audio parameter %s. Skipping...", audioParameter.c_str());
           }
         }
@@ -1455,40 +1464,43 @@ namespace Mist {
       tag.tagTime(currentTime() - rtmpOffset);
       myConn.SendNow(RTMPStream::SendMedia(tag));
     }
-    if (hasCustomAudio){
+    if (hasCustomAudio && customAudio.size() > customAudioIterator + 5) {
       // Get first frame in order to init the audio track correctly
       // Confirm syncword (= FFF)
-      if (customAudioFile[customAudioIterator] != 0xFF || ( customAudioFile[customAudioIterator + 1] & 0xF0) != 0xF0 ){
+      if (customAudio[customAudioIterator] != 0xFF || (customAudio[customAudioIterator + 1] & 0xF0) != 0xF0) {
         WARN_MSG("Invalid sync word at start of header. Invalid input file!");
         return;
       }
       // Calculate the starting position of the next frame
-      uint64_t frameSize = (((customAudioFile[customAudioIterator + 3] & 0x03) << 11) | ( customAudioFile[customAudioIterator + 4] << 3) | (( customAudioFile[customAudioIterator + 5] >> 5) & 0x07));
-    
-      // Create ADTS object of frame
-      aac::adts adtsPack(customAudioFile + customAudioIterator, frameSize);
-      if (!adtsPack){
-        WARN_MSG("Could not parse ADTS package. Invalid input file!");
-        return;
-      }
-      currentFrameInfo = adtsPack;
-      char *tempInitData = (char*)malloc(2);
-      /* 
-       * Create AudioSpecificConfig
-       * DTSCAudioInit already includes the sequence header at pos 12
-       * We need:
-       *  objectType       = getAACProfile (5 bits) (probably 00001 AAC Main or 00010 AACLC)
-       *  Sampling Rate    = 44100    = 0100
-       *  Channels         = 2        = 0010
-       *  + 000
-       */
-      tempInitData[0] = 0x02 + (currentFrameInfo.getAACProfile() << 3);
-      tempInitData[1] = 0x10;
-      const std::string initData = std::string(tempInitData, 2);
-      
-      if (tag.DTSCAudioInit("AAC", currentFrameInfo.getFrequency(), currentFrameInfo.getSampleCount(), currentFrameInfo.getChannelCount(), initData)){
-        INFO_MSG("Loaded a %" PRIu64 " byte custom audio file as audio loop", customAudioSize);
-        myConn.SendNow(RTMPStream::SendMedia(tag));
+      uint64_t frameSize = (((customAudio[customAudioIterator + 3] & 0x03) << 11) |
+                            (customAudio[customAudioIterator + 4] << 3) | ((customAudio[customAudioIterator + 5] >> 5) & 0x07));
+
+      if (customAudio.size() >= customAudioIterator + frameSize) {
+        // Create ADTS object of frame
+        aac::adts adtsPack(customAudio + customAudioIterator, frameSize);
+        if (!adtsPack) {
+          WARN_MSG("Could not parse ADTS package. Invalid input file!");
+          return;
+        }
+        currentFrameInfo = adtsPack;
+        std::string initData = "12";
+        /*
+         * Create AudioSpecificConfig
+         * DTSCAudioInit already includes the sequence header at pos 12
+         * We need:
+         *  objectType       = getAACProfile (5 bits) (probably 00001 AAC Main or 00010 AACLC)
+         *  Sampling Rate    = 44100    = 0100
+         *  Channels         = 2        = 0010
+         *  + 000
+         */
+        initData[0] = 0x02 + (currentFrameInfo.getAACProfile() << 3);
+        initData[1] = 0x10;
+
+        if (tag.DTSCAudioInit("AAC", currentFrameInfo.getFrequency(), currentFrameInfo.getSampleCount(),
+                              currentFrameInfo.getChannelCount(), initData)) {
+          INFO_MSG("Loaded a %" PRIu64 " byte custom audio file as audio loop", customAudio.size());
+          myConn.SendNow(RTMPStream::SendMedia(tag));
+        }
       }
     }
 
@@ -1942,7 +1954,13 @@ namespace Mist {
       if (streamName.find('?') != std::string::npos){
         std::string tmpVars = streamName.substr(streamName.find('?') + 1);
         streamName = streamName.substr(0, streamName.find('?'));
-        HTTP::parseVars(tmpVars, targetParams);
+        std::map<std::string, std::string> incomingParams;
+        HTTP::parseVars(tmpVars, incomingParams);
+        for (const std::string param :
+             {"audio", "video", "meta", "subtitle", "start", "stop", "startunix", "stopunix", "duration", "waitkey",
+              "waittrackcount", "mintrackms", "maxtrackms", "mintrackkeys", "maxwaittrackms", "noinput"}) {
+          if (incomingParams.count(param)) { targetParams[param] = incomingParams[param]; }
+        }
       }
 
       size_t colonPos = streamName.find(':');

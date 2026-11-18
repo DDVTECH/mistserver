@@ -732,6 +732,9 @@ bool Controller::handleAPIConnection(APIConn *aConn) {
       // If auth is disabled, always allow access.
       aConn->authorized = true;
 #endif
+      // If the request came from MistServer itself, never auto-authorize as a security measure
+      if (aConn->H.GetHeader("User-Agent").find("MistServer") != std::string::npos) { aConn->authorized = false; }
+
       if (!aConn->authorized && aConn->H.hasHeader("Authorization")) {
         std::string auth = aConn->H.GetHeader("Authorization");
         if (auth.substr(0, 5) == "json ") {

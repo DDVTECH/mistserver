@@ -3,7 +3,6 @@
 #include "http_parser.h"
 #include "rtp.h"
 #include "socket.h"
-#include <vector>
 
 namespace SDP{
 

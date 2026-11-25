@@ -3321,12 +3321,15 @@ bool Socket::UDPConnection::Receive(){
       return false;
     }
     if (r > 0){
-      data.append(0, r);
       down += r;
-      if (data.rsize() < (unsigned int)r){
-        INFO_MSG("Doubling UDP socket buffer from %" PRIu32 " to %" PRIu32, data.rsize(), data.rsize()*2);
-        data.allocate(data.rsize()*2);
+      if (data.rsize() < (unsigned int)r) {
+        size_t newSize = data.rsize() ? data.rsize() : 2048;
+        while (newSize < (size_t)r && newSize <= SOCKETSIZE) { newSize *= 2; }
+        INFO_MSG("Dropped UDP packet; growing UDP socket buffer from %" PRIu32 " to %zu", data.rsize(), newSize);
+        data.allocate(newSize);
+        return Receive();
       }
+      data.append(0, r);
       return onData();
     }
     return false;
@@ -3394,13 +3397,16 @@ bool Socket::UDPConnection::Receive(){
     }
   }
 #endif
-  data.append(0, r);
   down += r;
-  //Handle UDP packets that are too large
-  if (data.rsize() < (unsigned int)r){
-    INFO_MSG("Doubling UDP socket buffer from %" PRIu32 " to %" PRIu32, data.rsize(), data.rsize()*2);
-    data.allocate(data.rsize()*2);
+  // Handle UDP packets that are too large
+  if (data.rsize() < (unsigned int)r) {
+    size_t newSize = data.rsize() ? data.rsize() : 2048;
+    while (newSize < (size_t)r && newSize <= SOCKETSIZE) { newSize *= 2; }
+    INFO_MSG("Dropped UDP packet; growing UDP socket buffer from %" PRIu32 " to %zu", data.rsize(), newSize);
+    data.allocate(newSize);
+    return Receive();
   }
+  data.append(0, r);
   return onData();
 }
 

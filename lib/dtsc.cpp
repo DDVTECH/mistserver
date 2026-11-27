@@ -2602,14 +2602,15 @@ namespace DTSC{
   }
   uint64_t Meta::getLastms(size_t trackIdx) const{
     const DTSC::Track &t = tracks.at(trackIdx);
-    if (isLimited) {
+    uint64_t val = t.track.getInt(t.trackLastmsField);
+    if (isLimited && limitMax < val) {
       uint64_t trkLimit = limitMax;
       if (limitTrkMax.size() >= (trackIdx + 1) * sizeof(uint64_t)) {
         trkLimit = ((const uint64_t *)(const char *)limitTrkMax)[trackIdx];
       }
       if (trkLimit < t.track.getInt(t.trackLastmsField)) { return trkLimit; }
     }
-    return t.track.getInt(t.trackLastmsField);
+    return val;
   }
 
   void Meta::setNowms(size_t trackIdx, uint64_t nowms){
@@ -2620,10 +2621,11 @@ namespace DTSC{
     DTSC::Track & t = tracks.at(trackIdx);
     if (t.track.getInt(t.trackNowmsField) < nowms) { t.track.setInt(t.trackNowmsField, nowms); }
   }
-  uint64_t Meta::getNowms(size_t trackIdx) const{
-    if (isLimited) { return getLastms(trackIdx); }
-    const DTSC::Track &t = tracks.find(trackIdx)->second;
-    return t.track.getInt(t.trackNowmsField);
+  uint64_t Meta::getNowms(size_t trackIdx) const {
+    const DTSC::Track & t = tracks.find(trackIdx)->second;
+    uint64_t val = t.track.getInt(t.trackNowmsField);
+    if (isLimited && limitMax < val) { return limitMax; }
+    return val;
   }
 
   /// Returns the lowest Nowms value in the given track list, ignoring limiters.
@@ -4386,11 +4388,15 @@ namespace DTSC{
     uint64_t endPos = trackList.getEndPos();
     limitTrkMax.appendNull(sizeof(uint64_t) * endPos);
     for (size_t i = 0; i < endPos; ++i) {
+      uint64_t & trkMax = ((uint64_t *)(char *)limitTrkMax)[i];
+      if (getLastms(trkMax) <= max) {
+        trkMax = max;
+        continue;
+      }
       DTSC::Keys keys(getKeys(i));
       size_t lastKey = keys.getEndValid() - 1;
       size_t lastPart = keys.getFirstPart(lastKey) + keys.getParts(lastKey) - 1;
-      ((uint64_t *)(char *)limitTrkMax)[i] = getPartTime(lastPart, i);
-      HIGH_MSG("Track %zu limited from %" PRIu64 " to %" PRIu64, i, min, ((uint64_t *)(char *)limitTrkMax)[i]);
+      trkMax = getPartTime(lastPart, i);
     }
     INFO_MSG("Applied limiter from %" PRIu64 " to %" PRIu64, min, max);
   }

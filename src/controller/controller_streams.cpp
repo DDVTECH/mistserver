@@ -419,4 +419,16 @@ namespace Controller{
     }
   }
 
+  /// Shut down any running always-on inputs, used during non-restarting server shutdown
+  void shutdownStreams() {
+    for (auto & it : inputProcesses) {
+      if (Util::Procs::isRunning(it.second)) {
+        // Anything still running, remember it (guarantees shutdown before the controller stops)
+        // and send a stop signal immediately as well to speed things up a bit
+        Util::Procs::remember(it.second);
+        Util::Procs::Stop(it.second);
+      }
+    }
+  }
+
 }// namespace Controller

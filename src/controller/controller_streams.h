@@ -11,10 +11,6 @@ namespace Controller{
   void AddStreams(JSON::Value &in, JSON::Value &out);
   int deleteStream(const std::string &name, JSON::Value &out, bool sourceFileToo = false);
   void checkParameters(JSON::Value &stream);
-
-  struct liveCheck{
-    long long int lastms;
-    long long int last_active;
-  };
+  void shutdownStreams();
 
 }// namespace Controller

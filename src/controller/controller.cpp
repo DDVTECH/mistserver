@@ -837,6 +837,7 @@ int main_loop(int argc, char **argv){
     Controller::prepareActiveConnectorsForReload();
   } else {
     Controller::prepareActiveConnectorsForShutdown();
+    Controller::shutdownStreams();
   }
 
   // write config

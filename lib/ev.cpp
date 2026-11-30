@@ -25,8 +25,9 @@ namespace Event{
     timerCount = 0;
   }
 
-  void Loop::setup(){
-    if (!handlerSet){
+  void Loop::setup() {
+    handleSignals = true;
+    if (!handlerSet) {
       handlerSet = true;
       struct sigaction new_action;
       new_action.sa_handler = contsig_handler;
@@ -36,13 +37,13 @@ namespace Event{
 
       struct sigaction old_action;
       sigaction(SIGCHLD, 0, &old_action);
-      if (old_action.sa_handler == SIG_DFL || old_action.sa_handler == SIG_IGN){
+      if (old_action.sa_handler == SIG_DFL || old_action.sa_handler == SIG_IGN) {
         MEDIUM_MSG("Installing event-looped child signal handler");
         new_action.sa_handler = chldsig_handler;
         sigemptyset(&new_action.sa_mask);
         new_action.sa_flags = 0;
         sigaction(SIGCHLD, &new_action, NULL);
-      }else{
+      } else {
         VERYHIGH_MSG("Not installing event-looped child signal handler");
       }
     }
@@ -67,10 +68,13 @@ namespace Event{
       pending.erase(ret);
       return ret;
     }
-    checkChild();
-    if (continued){
-      continued = false;
-      return std::string::npos;
+    // Only handle signals if the handler was set up
+    if (handleSignals) {
+      checkChild();
+      if (continued) {
+        continued = false;
+        return std::string::npos;
+      }
     }
     uint64_t startTime = Util::bootMS();
     while (timerTimes.size() && timerTimes.begin()->first <= startTime) {
@@ -113,11 +117,13 @@ namespace Event{
     }
     if (!maxPlusOne) {
       Util::sleep(maxMs);
-      if (continued) {
-        continued = false;
-        return std::string::npos;
+      if (handleSignals) {
+        checkChild();
+        if (continued) {
+          continued = false;
+          return std::string::npos;
+        }
       }
-      checkChild();
       return 0;
     }
     uint64_t currPace = Util::getMicros();
@@ -145,13 +151,13 @@ namespace Event{
       timeout.tv_sec = waitTime / 1000;
       timeout.tv_usec = (waitTime % 1000) * 1000;
       r = select(maxPlusOne, &rList, &sList, 0, &timeout);
-      if (r < 1 && continued){
+      if (r < 1 && handleSignals && continued){
         continued = false;
         return std::string::npos;
       }
       if (childready) {
         int oldErrNo = errno;
-        checkChild();
+        if (handleSignals) { checkChild(); }
         errno = oldErrNo;
       }
     } while (r < 0 && (errno == EINTR || errno == EAGAIN));

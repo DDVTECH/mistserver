@@ -805,26 +805,25 @@ namespace Util{
                  std::function<void(const std::string &, const std::string &, const std::string &, uint64_t, const std::string &, const std::string &)> callback) {
     if (getenv("MIST_COLOR")) { colored = true; }
     bool sysd_log = getenv("MIST_LOG_SYSTEMD");
-    char *color_time, *color_msg, *color_end, *color_strm, *CONF_msg, *FAIL_msg, *ERROR_msg,
-        *WARN_msg, *INFO_msg;
-    if (colored){
+    char *color_time, *color_msg, *color_end, *color_strm, *CONF_msg, *FAIL_msg, *ERROR_msg, *WARN_msg, *INFO_msg;
+    if (colored) {
       color_end = (char *)"\033[0m";
-      if (getenv("MIST_COLOR_END")){color_end = getenv("MIST_COLOR_END");}
+      if (getenv("MIST_COLOR_END")) { color_end = getenv("MIST_COLOR_END"); }
       color_strm = (char *)"\033[0m";
-      if (getenv("MIST_COLOR_STREAM")){color_strm = getenv("MIST_COLOR_STREAM");}
+      if (getenv("MIST_COLOR_STREAM")) { color_strm = getenv("MIST_COLOR_STREAM"); }
       color_time = (char *)"\033[2m";
-      if (getenv("MIST_COLOR_TIME")){color_time = getenv("MIST_COLOR_TIME");}
+      if (getenv("MIST_COLOR_TIME")) { color_time = getenv("MIST_COLOR_TIME"); }
       CONF_msg = (char *)"\033[0;1;37m";
-      if (getenv("MIST_COLOR_CONF")){CONF_msg = getenv("MIST_COLOR_CONF");}
+      if (getenv("MIST_COLOR_CONF")) { CONF_msg = getenv("MIST_COLOR_CONF"); }
       FAIL_msg = (char *)"\033[0;1;31m";
-      if (getenv("MIST_COLOR_FAIL")){FAIL_msg = getenv("MIST_COLOR_FAIL");}
+      if (getenv("MIST_COLOR_FAIL")) { FAIL_msg = getenv("MIST_COLOR_FAIL"); }
       ERROR_msg = (char *)"\033[0;31m";
-      if (getenv("MIST_COLOR_ERROR")){ERROR_msg = getenv("MIST_COLOR_ERROR");}
+      if (getenv("MIST_COLOR_ERROR")) { ERROR_msg = getenv("MIST_COLOR_ERROR"); }
       WARN_msg = (char *)"\033[0;1;33m";
-      if (getenv("MIST_COLOR_WARN")){WARN_msg = getenv("MIST_COLOR_WARN");}
+      if (getenv("MIST_COLOR_WARN")) { WARN_msg = getenv("MIST_COLOR_WARN"); }
       INFO_msg = (char *)"\033[0;36m";
-      if (getenv("MIST_COLOR_INFO")){INFO_msg = getenv("MIST_COLOR_INFO");}
-    }else{
+      if (getenv("MIST_COLOR_INFO")) { INFO_msg = getenv("MIST_COLOR_INFO"); }
+    } else {
       color_end = (char *)"";
       color_strm = (char *)"";
       color_time = (char *)"";
@@ -836,14 +835,16 @@ namespace Util{
     }
 
     Socket::Connection O(-1, in);
-    O.setBlocking(true);
+    O.setBlocking(false);
     Util::ResizeablePointer buf;
-    while (O){
-      if (O.spool()){
-        while (O.Received().size()){
+    // Create an event loop, but -don't- call setup() on it, so it ignores signals
+    Event::Loop evLp;
+    evLp.addSocket(O, [&](void *) {
+      while (O.spool()) {
+        while (O.Received().size()) {
           std::string & t = O.Received().get();
           buf.append(t);
-          if (buf.size() && (buf.size() > 1024 || *t.rbegin() == '\n')){
+          if (buf.size() && (buf.size() > 1024 || *t.rbegin() == '\n')) {
             unsigned int i = 0;
             char *kind = buf; // type of message, at begin of string
             char *progname = 0;
@@ -851,78 +852,78 @@ namespace Util{
             char *lineno = 0;
             char *strmNm = 0;
             char *message = 0;
-            while (i < 9 && buf[i] != '|' && buf[i] != 0 && buf[i] < 128){++i;}
-            if (buf[i] != '|'){
+            while (i < 9 && buf[i] != '|' && buf[i] != 0 && buf[i] < 128) { ++i; }
+            if (buf[i] != '|') {
               // on parse error, skip to next message
               t.clear();
               buf.truncate(0);
               continue;
             }
-            buf[i] = 0;                      // insert null byte
+            buf[i] = 0; // insert null byte
             ++i;
             progname = buf + i; // progname starts here
-            while (i < 40 && buf[i] != '|' && buf[i] != 0){++i;}
-            if (buf[i] != '|'){
+            while (i < 40 && buf[i] != '|' && buf[i] != 0) { ++i; }
+            if (buf[i] != '|') {
               // on parse error, skip to next message
               t.clear();
               buf.truncate(0);
               continue;
             }
-            buf[i] = 0;                      // insert null byte
+            buf[i] = 0; // insert null byte
             ++i;
             progpid = buf + i; // progpid starts here
-            while (i < 60 && buf[i] != '|' && buf[i] != 0){++i;}
-            if (buf[i] != '|'){
+            while (i < 60 && buf[i] != '|' && buf[i] != 0) { ++i; }
+            if (buf[i] != '|') {
               // on parse error, skip to next message
               t.clear();
               buf.truncate(0);
               continue;
             }
-            buf[i] = 0;                      // insert null byte
+            buf[i] = 0; // insert null byte
             ++i;
             lineno = buf + i; // lineno starts here
-            while (i < 180 && buf[i] != '|' && buf[i] != 0){++i;}
-            if (buf[i] != '|'){
+            while (i < 180 && buf[i] != '|' && buf[i] != 0) { ++i; }
+            if (buf[i] != '|') {
               // on parse error, skip to next message
               t.clear();
               buf.truncate(0);
               continue;
             }
-            buf[i] = 0;                      // insert null byte
+            buf[i] = 0; // insert null byte
             ++i;
             strmNm = buf + i; // stream name starts here
-            while (i < 380 && buf[i] != '|' && buf[i] != 0){++i;}
-            if (buf[i] != '|'){
+            while (i < 380 && buf[i] != '|' && buf[i] != 0) { ++i; }
+            if (buf[i] != '|') {
               // on parse error, skip to next message
               t.clear();
               buf.truncate(0);
               continue;
             }
-            buf[i] = 0;                      // insert null byte
+            buf[i] = 0; // insert null byte
             ++i;
             message = buf + i; // message starts here
             // insert null byte for end of line
-            buf[buf.size()-1] = 0;
+            buf[buf.size() - 1] = 0;
             // print message
             if (callback) { callback(kind, message, strmNm, JSON::Value(progpid).asInt(), progname, lineno); }
             color_msg = color_end;
-            if (colored){
-              if (!strcmp(kind, "CONF")){color_msg = CONF_msg;}
-              if (!strcmp(kind, "FAIL")){color_msg = FAIL_msg;}
-              if (!strcmp(kind, "ERROR")){color_msg = ERROR_msg;}
-              if (!strcmp(kind, "WARN")){color_msg = WARN_msg;}
-              if (!strcmp(kind, "INFO")){color_msg = INFO_msg;}
+            if (colored) {
+              if (!strcmp(kind, "CONF")) { color_msg = CONF_msg; }
+              if (!strcmp(kind, "FAIL")) { color_msg = FAIL_msg; }
+              if (!strcmp(kind, "ERROR")) { color_msg = ERROR_msg; }
+              if (!strcmp(kind, "WARN")) { color_msg = WARN_msg; }
+              if (!strcmp(kind, "INFO")) { color_msg = INFO_msg; }
             }
-            if (sysd_log){
-              if (!strcmp(kind, "CONF")){dprintf(out, "<5>");}
-              if (!strcmp(kind, "FAIL")){dprintf(out, "<0>");}
-              if (!strcmp(kind, "ERROR")){dprintf(out, "<1>");}
-              if (!strcmp(kind, "WARN")){dprintf(out, "<2>");}
-              if (!strcmp(kind, "INFO")){dprintf(out, "<5>");}
-              if (!strcmp(kind, "VERYHIGH") || !strcmp(kind, "EXTREME") || !strcmp(kind, "INSANE") || !strcmp(kind, "DONTEVEN")){
+            if (sysd_log) {
+              if (!strcmp(kind, "CONF")) { dprintf(out, "<5>"); }
+              if (!strcmp(kind, "FAIL")) { dprintf(out, "<0>"); }
+              if (!strcmp(kind, "ERROR")) { dprintf(out, "<1>"); }
+              if (!strcmp(kind, "WARN")) { dprintf(out, "<2>"); }
+              if (!strcmp(kind, "INFO")) { dprintf(out, "<5>"); }
+              if (!strcmp(kind, "VERYHIGH") || !strcmp(kind, "EXTREME") || !strcmp(kind, "INSANE") || !strcmp(kind, "DONTEVEN")) {
                 dprintf(out, "<7>");
               }
-            }else{
+            } else {
               time_t rawtime;
               struct tm *timeinfo;
               struct tm timetmp;
@@ -932,26 +933,25 @@ namespace Util{
               strftime(buffer, 100, "%F %H:%M:%S", timeinfo);
               dprintf(out, "%s[%s] ", color_time, buffer);
             }
-            if (progname && progpid && strlen(progname) && strlen(progpid)){
-              if (strmNm && strlen(strmNm)){
+            if (progname && progpid && strlen(progname) && strlen(progpid)) {
+              if (strmNm && strlen(strmNm)) {
                 dprintf(out, "%s:%s%s%s (%s) ", progname, color_strm, strmNm, color_time, progpid);
-              }else{
+              } else {
                 dprintf(out, "%s (%s) ", progname, progpid);
               }
-            }else{
-              if (strmNm && strlen(strmNm)){dprintf(out, "%s%s%s ", color_strm, strmNm, color_time);}
+            } else {
+              if (strmNm && strlen(strmNm)) { dprintf(out, "%s%s%s ", color_strm, strmNm, color_time); }
             }
             dprintf(out, "%s%s: %s%s", color_msg, kind, message, color_end);
-            if (lineno && strlen(lineno)){dprintf(out, " (%s) ", lineno);}
+            if (lineno && strlen(lineno)) { dprintf(out, " (%s) ", lineno); }
             dprintf(out, "\n");
             buf.truncate(0);
           }
           t.clear();
         }
-      }else{
-        Util::sleep(50);
       }
-    }
+    }, 0);
+    while (O) { evLp.await(10000); }
     close(out);
     close(in);
   }

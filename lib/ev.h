@@ -42,6 +42,7 @@ namespace Event {
       void setup();
 
     private:
+      bool handleSignals{false};
       void checkChild();
 
       std::set<Socket::UDPConnection *> sendQueues;

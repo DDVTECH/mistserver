@@ -329,7 +329,7 @@ namespace Mist{
     if (M.getLive() && updateActCtr) {
       uint64_t currLastUpdate = M.getLastUpdated();
       if (currLastUpdate > activityCounter) {
-        if ((connectedUsers || isAlwaysOn() || hasPush) && M.getValidTracks().size()) {
+        if ((connectedUsers || isAlwaysOn()) && M.getValidTracks().size()) {
           activityCounter = currLastUpdate;
         }
       }

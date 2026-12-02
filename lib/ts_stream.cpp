@@ -551,6 +551,10 @@ namespace TS{
           timeOffset = timeStamp;
           timeStamp = decodePTS(pesHeader + pesOffset);
           pesOffset += 5;
+
+          // Compensate if PTS wrapped before DTS
+          if (timeStamp > timeOffset + TS_PTS_ROLLOVER / 2) { timeOffset += TS_PTS_ROLLOVER; }
+
           if (timeStamp > timeOffset){
             WARN_MSG("TS packet invalid: DTS > PTS. Ignoring DTS value.");
             timeStamp = timeOffset;

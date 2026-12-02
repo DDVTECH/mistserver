@@ -39,6 +39,7 @@
 #endif
 
 bool Util::Config::is_active = false;
+bool Util::Config::stop_requested = false;
 bool Util::Config::is_restarting = false;
 static int serv_sock_fd = -1;
 uint32_t Util::printDebugLevel = DEBUG;
@@ -685,6 +686,7 @@ void Util::Config::signal_handler(int signum, siginfo_t *sigInfo, void *ignore){
     default: logExitReason(ER_CLEAN_SIGNAL, "signal %s (%d)", strsignal(signum), signum);
     }
     is_active = false;
+    stop_requested = true;
   default:
     switch (sigInfo->si_code){
     case SI_USER:

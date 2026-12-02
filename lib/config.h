@@ -45,6 +45,7 @@ namespace Util{
     static void setServerFD(int fd);
     // variables
     static bool is_active;     ///< Set to true by activate(), set to false by the signal handler.
+    static bool stop_requested; ///< Set to true by the signal handler only: this process was asked to stop.
     static bool is_restarting; ///< Set to true when restarting, set to false on boot.
     static binType binaryType;
     // functions

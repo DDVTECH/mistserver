@@ -861,6 +861,21 @@ int main_loop(int argc, char **argv){
   }
 #endif
 
+  // Wait for the children this process still owns (the always-on inputs shutdownStreams() remembered) WHILE their
+  // log output is still read: once logInput is closed nobody reads the log FIFO, a child that logs its shutdown
+  // blocks in write() when the FIFO is full and never exits, and exit_handler() then waits for it until a service
+  // manager kills everything.
+  {
+    uint64_t waitStart = Util::bootMS();
+    int left = Util::Procs::Count();
+    if (left){INFO_MSG("Waiting up to %d seconds for %d child processes before closing the log", Util::Procs::kill_timeout, left);}
+    while (Util::Procs::Count() && Util::bootMS() < waitStart + 1000 * Util::Procs::kill_timeout){
+      Util::Procs::reap();
+      if (Util::Procs::Count()){Util::wait(50);}
+    }
+    if (left){INFO_MSG("%d of %d child processes still running after %" PRIu64 " ms", Util::Procs::Count(), left, Util::bootMS() - waitStart);}
+  }
+
   // close logInput to make the log reading thread exit, then join it
   close(STDERR_FILENO);
   close(logInput);

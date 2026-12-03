@@ -1,7 +1,6 @@
 # Testing binaries that are not unit tests, but intended for manual use
 convertertest = executable('convertertest', 'converter.cpp', header_tgts, dependencies: libmist_dep)
 urireadertest = executable('urireadertest', 'urireader.cpp', header_tgts, dependencies: libmist_dep)
-resolvetest = executable('resolvetest', 'resolve.cpp', header_tgts, dependencies: libmist_dep)
 streamstatustest = executable('streamstatustest', 'status.cpp', header_tgts, dependencies: libmist_dep)
 websockettest = executable('websockettest', 'websocket.cpp', header_tgts, dependencies: libmist_dep)
 

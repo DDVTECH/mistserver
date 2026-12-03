@@ -275,16 +275,6 @@ std::ostream & operator<<(std::ostream & o, const Socket::Address & a) {
   return o;
 }
 
-std::string Socket::sockaddrToString(const sockaddr* A){
-  std::string ret;
-  uint32_t port;
-  if (getAddrName(A, ret, port)){
-    return ret;
-  }else{
-    return "";
-  }
-}
-
 bool Socket::isLocalhost(const std::string &remotehost){
   std::string tmpInput = remotehost;
   std::string bf = Socket::getBinForms(tmpInput);
@@ -378,44 +368,6 @@ bool Socket::matchIPv6Addr(const std::string &A, const std::string &B, uint8_t p
     return false;
   }
   return true;
-}
-
-bool Socket::compareAddress(const sockaddr* A, const sockaddr* B){
-  if (!A || !B){return false;}
-  bool aSix = false, bSix = false;
-  char *aPtr = 0, *bPtr = 0;
-  uint16_t aPort = 0, bPort = 0;
-  if (A->sa_family == AF_INET){
-    aPtr = (char*)&((sockaddr_in*)A)->sin_addr;
-    aPort = ((sockaddr_in*)A)->sin_port;
-  }else if(A->sa_family == AF_INET6){
-    aPtr = (char*)&((sockaddr_in6*)A)->sin6_addr;
-    aPort = ((sockaddr_in6*)A)->sin6_port;
-    if (!memcmp("\000\000\000\000\000\000\000\000\000\000\377\377", aPtr, 12)){
-      aPtr += 12;
-    }else{
-      aSix = true;
-    }
-  }else{
-    return false;
-  }
-  if (B->sa_family == AF_INET){
-    bPtr = (char*)&((sockaddr_in*)B)->sin_addr;
-    bPort = ((sockaddr_in*)B)->sin_port;
-  }else if(B->sa_family == AF_INET6){
-    bPtr = (char*)&((sockaddr_in6*)B)->sin6_addr;
-    bPort = ((sockaddr_in6*)B)->sin6_port;
-    if (!memcmp("\000\000\000\000\000\000\000\000\000\000\377\377", bPtr, 12)){
-      bPtr += 12;
-    }else{
-      bSix = true;
-    }
-  }else{
-    return false;
-  }
-  if (aPort != bPort){return false;}
-  if (aSix != bSix){return false;}
-  return !memcmp(aPtr, bPtr, aSix?16:4);
 }
 
 /// Attempts to match the given address with optional subnet to the given binary-form IPv6 address.
@@ -551,96 +503,22 @@ void Socket::hostBytesToStr(const char *bytes, size_t len, std::string &target){
   }
 }
 
-/// Resolves a hostname into a human-readable address that is the best guess for external address matching this host.
-/// The optional family can force IPv4/IPv6 resolving, while the optional hint will allow forcing resolving to a
-/// specific address if it is a match for this host.
-/// Returns empty string if no reasonable match could be made.
-std::string Socket::resolveHostToBestExternalAddrGuess(const std::string &host, int family,
-                                                       const std::string &hint){
-  if (!host.size()){return "";}
-  struct addrinfo *result, *rp, hints;
-  std::string newaddr;
-
-  memset(&hints, 0, sizeof(struct addrinfo));
-  hints.ai_family = family;
-  hints.ai_socktype = 0;
-  hints.ai_flags = AI_ADDRCONFIG;
-  int s = getaddrinfo(host.c_str(), 0, &hints, &result);
-  if (s != 0){
-    FAIL_MSG("Could not resolve %s! Error: %s", host.c_str(), gai_strmagic(s));
-    return "";
-  }
-
-  for (rp = result; rp != NULL; rp = rp->ai_next){
-    static char addrconv[INET6_ADDRSTRLEN];
-    if (rp->ai_family == AF_INET6){
-      newaddr = inet_ntop(rp->ai_family, &((const sockaddr_in6 *)rp->ai_addr)->sin6_addr, addrconv, INET6_ADDRSTRLEN);
-    }
-    if (rp->ai_family == AF_INET){
-      newaddr = inet_ntop(rp->ai_family, &((const sockaddr_in *)rp->ai_addr)->sin_addr, addrconv, INET6_ADDRSTRLEN);
-    }
-    if (newaddr.substr(0, 7) == "::ffff:"){newaddr = newaddr.substr(7);}
-    HIGH_MSG("Resolved to %s addr [%s]", addrFam(rp->ai_family), newaddr.c_str());
-    // if not a local address, we can't bind, so don't bother trying it
-    if (!isLocal(newaddr)){continue;}
-    // we match the hint, done!
-    if (newaddr == hint){break;}
-  }
-  freeaddrinfo(result);
-  return newaddr;
-}
-
-
-/// Gets host and port for an address and returns them by reference.
-/// Returns true on success and false on failure.
-bool Socket::getAddrName(const void * sockaddr, std::string &host, uint32_t &port){
-  const struct sockaddr_in6 & tmpaddr = *(const sockaddr_in6*)sockaddr;
-  char addrconv[INET6_ADDRSTRLEN];
-  if (tmpaddr.sin6_family == AF_INET6){
-    host = inet_ntop(AF_INET6, &(tmpaddr.sin6_addr), addrconv, INET6_ADDRSTRLEN);
-    if (host.substr(0, 7) == "::ffff:"){host = host.substr(7);}
-    port = ntohs(tmpaddr.sin6_port);
-    HIGH_MSG("IPv6 addr [%s:%" PRIu32 "]", host.c_str(), port);
-    return true;
-  }
-  if (tmpaddr.sin6_family == AF_INET){
-    host = inet_ntop(AF_INET, &(((sockaddr_in *)&tmpaddr)->sin_addr), addrconv, INET6_ADDRSTRLEN);
-    port = ntohs(((sockaddr_in *)&tmpaddr)->sin_port);
-    HIGH_MSG("IPv4 addr [%s:%" PRIu32 "]", host.c_str(), port);
-    return true;
-  }
-  return false;
-}
-
-
 /// Gets bound host and port for a socket and returns them by reference.
 /// Returns true on success and false on failure.
-bool Socket::getSocketName(int fd, std::string &host, uint32_t &port){
+Socket::Address Socket::getSocketName(int fd) {
   struct sockaddr_in6 tmpaddr;
   socklen_t len = sizeof(tmpaddr);
-  if (getsockname(fd, (sockaddr *)&tmpaddr, &len)){return false;}
-  return getAddrName(&tmpaddr, host, port);
+  if (getsockname(fd, (sockaddr *)&tmpaddr, &len)) { return Socket::Address(); }
+  return Socket::Address(&tmpaddr, len);
 }
 
 /// Gets peer host and port for a socket and returns them by reference.
 /// Returns true on success and false on failure.
-bool Socket::getPeerName(int fd, std::string &host, uint32_t &port, sockaddr * tmpaddr, socklen_t * addrlen){
-  if (getpeername(fd, tmpaddr, addrlen)){return false;}
-  return getAddrName(tmpaddr, host, port);
-}
-
-/// Gets peer host and port for a socket and returns them by reference.
-/// Returns true on success and false on failure.
-bool Socket::getPeerName(int fd, std::string &host, uint32_t &port){
+Socket::Address Socket::getPeerName(int fd) {
   struct sockaddr_in6 tmpaddr;
-  socklen_t addrLen = sizeof(tmpaddr);
-  return getPeerName(fd, host, port, (sockaddr*)&tmpaddr, &addrLen);
-}
-
-std::string uint2string(unsigned int i){
-  std::stringstream st;
-  st << i;
-  return st.str();
+  socklen_t len = sizeof(tmpaddr);
+  if (getpeername(fd, (sockaddr *)&tmpaddr, &len)) { return Socket::Address(); }
+  return Socket::Address(&tmpaddr, len);
 }
 
 Socket::Buffer::Buffer(){
@@ -935,19 +813,20 @@ bool Socket::Buffer::compact(){
 }
 
 void Socket::Connection::setBoundAddr(){
-  boundaddr.clear();
+  lAddr.clear();
   // If a bound address was set through environment (e.g. HTTPS output), restore it from there.
   char *envbound = getenv("MIST_BOUND_ADDR");
-  if (envbound){boundaddr = envbound;}
+  if (envbound) {
+    std::deque<Socket::Address> matches = Socket::getAddrs(envbound, 0);
+    if (matches.size()) { lAddr = matches.front(); }
+  }
 
   // If we can't read the address, don't try
   if (!isTrueSocket){return;}
 
   // Otherwise, read from socket pointer. Works for both SSL and non-SSL sockets, and real sockets passed as fd's, but not for non-sockets (duh)
-  uint32_t boundport = 0;
-  getSocketName(getSocket(), boundaddr, boundport);
-  socklen_t aLen = sizeof(remoteaddr);
-  getPeerName(getSocket(), remotehost, boundport, (sockaddr *)&remoteaddr, &aLen);
+  lAddr = getSocketName(getSocket());
+  rAddr = getPeerName(getSocket());
 }
 
 // Cleans up the socket by dropping the connection.
@@ -1017,7 +896,7 @@ void Socket::Connection::clear(){
   conntime = Util::bootSecs();
   Error = false;
   skipCount = 0;
-  memset(&remoteaddr, 0, sizeof(remoteaddr));
+  rAddr.clear();
 #ifdef SSL
   sslConnected = false;
   server_fd = 0;
@@ -1423,7 +1302,7 @@ void Socket::Connection::open(std::string host, int port, bool nonblock, bool wi
     }
     if (!ret){
       HIGH_MSG("Connect success!");
-      memcpy(&remoteaddr, rp->ai_addr, rp->ai_addrlen);
+      rAddr.assign(rp->ai_addr, rp->ai_addrlen);
       setBlocking(!nonblock);
       break;
     }
@@ -1529,7 +1408,7 @@ bool Socket::Connection::connected() const{
   return (sSend >= 0) || (sRecv >= 0);
 }
 
-/// Returns the time this socket has been connected.
+/// Returns the Util::bootSecs time this socket was connected.
 unsigned int Socket::Connection::connTime(){
   return conntime;
 }
@@ -1836,38 +1715,34 @@ bool Socket::Connection::iwrite(std::string &buffer){
 
 /// Gets hostname for connection, if available.
 std::string Socket::Connection::getHost() const{
-  return remotehost;
+  return rAddr.host();
 }
 
 /// Gets locally bound host for connection, if available.
 std::string Socket::Connection::getBoundAddress() const{
-  return boundaddr;
+  return lAddr.host();
 }
 
 /// Gets binary IPv6 address for connection, if available.
 /// Guaranteed to be either empty or 16 bytes long.
 std::string Socket::Connection::getBinHost() const{
   if (!*this) { return ""; }
-  return Socket::Address(&remoteaddr).binForm();
+  return rAddr.binForm();
 }
 
 /// Sets hostname for connection manually.
 /// Overwrites the detected host, thus possibly making it incorrect.
 void Socket::Connection::setHost(std::string host){
-  remotehost = host;
-  struct addrinfo *result, hints;
-  memset(&hints, 0, sizeof(struct addrinfo));
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_flags = AI_ADDRCONFIG | AI_V4MAPPED;
-  hints.ai_protocol = 0;
-  hints.ai_canonname = NULL;
-  hints.ai_addr = NULL;
-  hints.ai_next = NULL;
-  int s = getaddrinfo(host.c_str(), 0, &hints, &result);
-  if (s != 0){return;}
-  if (result){memcpy(&remoteaddr, result->ai_addr, result->ai_addrlen);}
-  freeaddrinfo(result);
+  if (host == "PIPE") {
+    rAddr.clear();
+    return;
+  }
+  std::deque<Socket::Address> candidates = Socket::getAddrs(host, 0);
+  if (candidates.size()) {
+    rAddr = candidates.front();
+  } else {
+    rAddr.clear();
+  }
 }
 
 /// Returns true if these sockets are the same socket.
@@ -1901,9 +1776,8 @@ Socket::Connection::Connection(const Connection &rhs){
 #endif
   conntime = rhs.conntime;
   isTrueSocket = rhs.isTrueSocket;
-  remotehost = rhs.remotehost;
-  boundaddr = rhs.boundaddr;
-  remoteaddr = rhs.remoteaddr;
+  lAddr = rhs.lAddr;
+  rAddr = rhs.rAddr;
   lastErr = rhs.lastErr;
   up = rhs.up;
   down = rhs.down;
@@ -1935,9 +1809,8 @@ Socket::Connection &Socket::Connection::operator=(const Socket::Connection &rhs)
 #endif
   conntime = rhs.conntime;
   isTrueSocket = rhs.isTrueSocket;
-  remotehost = rhs.remotehost;
-  boundaddr = rhs.boundaddr;
-  remoteaddr = rhs.remoteaddr;
+  lAddr = rhs.lAddr;
+  rAddr = rhs.rAddr;
   lastErr = rhs.lastErr;
   up = rhs.up;
   down = rhs.down;
@@ -1959,11 +1832,11 @@ Socket::Connection &Socket::Connection::operator=(const Socket::Connection &rhs)
 /// Returns true if the given address can be matched with the remote host.
 /// Can no longer return true after any socket error have occurred.
 bool Socket::Connection::isAddress(const std::string &addr){
-  return isBinAddress(Socket::Address(&remoteaddr).binForm(), addr);
+  return isBinAddress(rAddr.binForm(), addr);
 }
 
 bool Socket::Connection::isLocal(){
-  return Socket::isLocal(remotehost);
+  return Socket::isLocal(rAddr.host());
 }
 
 /// Create a new base Server. The socket is never connected, and a placeholder for later
@@ -3065,13 +2938,8 @@ repeatAddressFinding:
       }
     }
     checkRecvBuf();
-    std::string tryHost;
-    uint32_t tryPort;
-    if (!getAddrName(rp->ai_addr, tryHost, tryPort)){
-      tryHost = "unknown";
-      tryPort = 0;
-    }
-    MEDIUM_MSG("Attempting bind to %s:%" PRIu32 " (%s)", tryHost.c_str(), tryPort, addrFam(rp->ai_family));
+    Socket::Address A(rp->ai_addr);
+    MEDIUM_MSG("Attempting bind to %s", A.toString().c_str());
     family = rp->ai_family;
     hints.ai_family = family;
     if (family == AF_INET6){
@@ -3111,9 +2979,7 @@ repeatAddressFinding:
       break;
     }
     if (err_str.size()){err_str += ", ";}
-    err_str += tryHost;
-    err_str += ": ";
-    err_str += strerror(errno);
+    err_str += A.toString() + ": " + strerror(errno);
     close(); // we open a new socket for each attempt
   }
   freeaddrinfo(addr_result);
@@ -3492,10 +3358,6 @@ void Socket::UDPConnection::swapSocket(Socket::UDPConnection & o){
   // Now the swap is complete, but we should also update the remote/local addresses accordingly
   recvAddr.swap(o.recvAddr);
   destAddr.swap(o.destAddr);
-
-  std::string tmpremote = remotehost;
-  remotehost = o.remotehost;
-  o.remotehost = tmpremote;
 
   int tmpFam = family;
   family = o.family;

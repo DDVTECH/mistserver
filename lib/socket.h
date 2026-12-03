@@ -44,11 +44,6 @@
 
 #endif
 
-// for being friendly with Socket::Connection down below
-namespace Buffer{
-  class user;
-}
-
 /// Holds Socket tools.
 namespace Socket{
   class Address {
@@ -86,11 +81,9 @@ namespace Socket{
 
   const Address unsetAddress;
 
-  std::string sockaddrToString(const sockaddr* A);
   void hostBytesToStr(const char *bytes, size_t len, std::string &target);
   bool isBinAddress(const std::string &binAddr, std::string matchTo);
   bool matchIPv6Addr(const std::string &A, const std::string &B, uint8_t prefix);
-  bool compareAddress(const sockaddr* A, const sockaddr* B);
   std::string getBinForms(std::string addr);
   std::deque<Socket::Address> getAddrs(std::string addr, uint16_t port, int family = AF_UNSPEC, bool v4MappedResults = true);
   // Returns a list of local addresses
@@ -100,12 +93,8 @@ namespace Socket{
   /// Returns true if given human-readable hostname is a local address.
   bool isLocalhost(const std::string &host);
   bool checkTrueSocket(int sock);
-  std::string resolveHostToBestExternalAddrGuess(const std::string &host, int family = AF_UNSPEC,
-                                                 const std::string &hint = "");
-  bool getSocketName(int fd, std::string &host, uint32_t &port);
-  bool getAddrName(const void * sockaddr, std::string &host, uint32_t &port);
-  bool getPeerName(int fd, std::string &host, uint32_t &port);
-  bool getPeerName(int fd, std::string &host, uint32_t &port, sockaddr * tmpaddr, socklen_t * addrlen);
+  Socket::Address getSocketName(int fd);
+  Socket::Address getPeerName(int fd);
 
   /// A buffer made out of std::string objects that can be efficiently read from and written to.
   class Buffer{
@@ -142,16 +131,15 @@ namespace Socket{
   class Connection{
   protected:
     void clear(); ///< Clears the internal data structure. Meant only for use in constructors.
-    bool isTrueSocket;
-    int sSend;                      ///< Write end of socket.
-    int sRecv;                      ///< Read end of socket.
-    std::string remotehost;         ///< Stores remote host address.
-    std::string boundaddr;          ///< Stores bound interface address.
-    struct sockaddr_in6 remoteaddr; ///< Stores remote host address.
+    bool isTrueSocket; ///< True if this connection is an IP connection, false otherwise.
+    int sSend; ///< Write end of socket.
+    int sRecv; ///< Read end of socket.
+    Socket::Address lAddr; ///< Local address.
+    Socket::Address rAddr; ///< Remote address.
     std::deque<std::function<void(int)>> closeCallbacks;
-    uint64_t up;
-    uint64_t down;
-    long long int conntime;
+    uint64_t up; ///< Count of bytes uploaded
+    uint64_t down; ///< Count of bytes downloaded
+    long long int conntime; ///< Stores Util::bootSecs at time of socket creation
     Buffer downbuffer; ///< Stores received data (both in blocking and non-blocking modes)
     Buffer upBuffer; ///< In non-blocking mode, buffers outgoing writes
     int iread(void *buffer, int len, int flags = 0);  ///< Incremental read call.
@@ -175,8 +163,6 @@ namespace Socket{
 #endif
 
   public:
-    // friends
-    friend class ::Buffer::user;
     // constructors
     Connection();           ///< Create a new disconnected base socket.
     Connection(int sockNo); ///< Create a new base socket.
@@ -275,7 +261,6 @@ namespace Socket{
   private:
     void init(bool nonblock, int family = AF_INET6);
     int sock;                   ///< Internally saved socket number
-    std::string remotehost;     ///< Stores remote host address
     Socket::Address destAddr; ///< Destination address
     Socket::Address recvAddr; ///< Local address
     Socket::Address bindAddr; ///< Bound address

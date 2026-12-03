@@ -133,8 +133,6 @@ namespace Mist{
 
     lastRecv = Util::bootSecs();
     outputStartMs = thisBootMs;
-    totalPlaytime = 0;
-    lastSeekPos = 0;
     if (myConn){
       setBlocking(true);
       //Make sure that if the socket is a non-stdio socket, we close it when forking
@@ -948,7 +946,6 @@ namespace Mist{
       }
     }
     MEDIUM_MSG("Seeking to %" PRIu64 "ms (%s)", pos, toKey ? "sync" : "direct");
-    lastSeekPos = pos;
     sought = true;
     std::set<size_t> seekTracks;
     for (std::map<size_t, Comms::Users>::iterator it = userSelect.begin(); it != userSelect.end(); it++){
@@ -959,16 +956,15 @@ namespace Mist{
         INFO_MSG("Track %zu not loaded", it->first);
       }
     }
-    //Seek all seek positions, first
-    for (std::set<size_t>::iterator it = seekTracks.begin(); it != seekTracks.end(); it++){
-      if (userSelect[*it]){
-        userSelect[*it].setKeyNum(M.getKeyNumForTime(*it, pos));
-      }
+    // Seek all seek positions, first
+    for (const auto & T : seekTracks) {
+      if (userSelect[T]) { userSelect[T].setKeyNum(M.getKeyNumForTime(T, pos)); }
     }
     bool ret = seekTracks.size();
     for (const size_t T : seekTracks) { ret &= seek(T, pos, false); }
 
-    resetTiming(currentTime());
+    lastSeekPos = currentTime();
+    resetTiming(lastSeekPos);
 
     return ret;
   }

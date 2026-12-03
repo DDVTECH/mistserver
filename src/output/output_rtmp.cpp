@@ -2330,7 +2330,7 @@ namespace Mist {
           (amfData.getContentP(0)->StrValue() == "_result" || amfData.getContentP(0)->StrValue() == "onStatus") &&
           amfData.getContentP(1)->NumValue() == 5) { // result from transaction ID 5 (e.g. our publish call).
 
-        if (!targetParams.count("realtime")) { realTime = 800; }
+        if (!targetParams.count("realtime") && M.getLive()) { realTime = 800; }
         parseData = true;
         didPublish = false;
         return;
@@ -2339,7 +2339,7 @@ namespace Mist {
       // Also handle publish start without matching transaction ID
       if (didPublish && isRecording() && amfData.getContentP(0)->StrValue() == "onStatus" &&
           amfData.getContentP(3)->getContentP("code")->StrValue() == "NetStream.Publish.Start") {
-        if (!targetParams.count("realtime")){realTime = 800;}
+        if (!targetParams.count("realtime") && M.getLive()) { realTime = 800; }
         parseData = true;
         didPublish = false;
         return;

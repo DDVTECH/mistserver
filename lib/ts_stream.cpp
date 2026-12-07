@@ -562,14 +562,15 @@ namespace TS{
             timeOffset -= timeStamp;
           }
         }
-      }
 
-      timeStamp += (rolloverCount[tid] * TS_PTS_ROLLOVER);
+        // Handling for timestamp rollover/rollback
+        timeStamp += (rolloverCount[tid] * TS_PTS_ROLLOVER);
 
-      if ((timeStamp < lastms[tid]) && ((timeStamp % TS_PTS_ROLLOVER) < 0.1 * TS_PTS_ROLLOVER) &&
-          ((lastms[tid] % TS_PTS_ROLLOVER) > 0.9 * TS_PTS_ROLLOVER)){
-        ++rolloverCount[tid];
-        timeStamp += TS_PTS_ROLLOVER;
+        if ((timeStamp < lastms[tid]) && ((timeStamp % TS_PTS_ROLLOVER) < 0.1 * TS_PTS_ROLLOVER) &&
+            ((lastms[tid] % TS_PTS_ROLLOVER) > 0.9 * TS_PTS_ROLLOVER)) {
+          ++rolloverCount[tid];
+          timeStamp += TS_PTS_ROLLOVER;
+        }
       }
 
       if (pesHeader[7] & 0x20){// ESCR - ignored
@@ -609,14 +610,12 @@ namespace TS{
         realPayloadSize = paySize - offset - padding;
       } else {
         const char *pesPayload = pesHeader + padding;
-        // A PES is aligned (= starts a new access unit) if the data_alignment_indicator bit is
-        // set OR if it carries a PTS (PTS_flags != 0). Continuation PES packets never carry a PTS,
-        // so PTS_flags==0 is the only reliable indicator of a mid-access-unit continuation.
-        // Some encoders do not set data_alignment_indicator even for the first
-        // PES of an access unit, so relying solely on that bit causes all their frames to be
-        // treated as continuations (align=0) and dropped.
+        // A PES is aligned (= starts a new access unit) if the data_alignment_indicator bit is set OR if it carries a
+        // PTS (PTS_flags != 0) that is not identical to the previous PTS. Some encoders do not set
+        // data_alignment_indicator even for the first PES of an access unit, so relying solely on that bit causes all
+        // their frames to be treated as continuations (align=0) and dropped.
         uint8_t pts_flags = (pesHeader[7] >> 6) & 0x3;
-        bool alignment = (pesHeader[6] & 0x04) || (pts_flags != 0);
+        bool alignment = (pesHeader[6] & 0x04) || !buildPacket.count(tid) || (pts_flags && buildPacket[tid].getTime() != timeStamp);
         parseBitstream(tid, pesPayload, realPayloadSize, timeStamp, timeOffset, bPos, alignment);
         lastms[tid] = timeStamp;
       }

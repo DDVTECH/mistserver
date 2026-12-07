@@ -27,6 +27,9 @@
 
 #include <ctime>
 #include <iostream>
+#ifdef __linux__
+#include <linux/limits.h>
+#endif
 #include <mutex>
 #include <signal.h>
 #include <sstream>

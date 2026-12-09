@@ -1,4 +1,6 @@
 #include "output_ts_base.h"
+
+#include <mist/adts.h>
 #include <mist/bitfields.h>
 
 namespace Mist{
@@ -259,12 +261,23 @@ namespace Mist{
         tempLen += 7;
         // Make sure TS timestamp is sample-aligned, if possible
         uint32_t freq = M.getRate(thisIdx);
-        if (freq){
+        if (freq) {
+          uint16_t smpPerPkt = aac::AudSpecConf::samples(M.getInit(thisIdx));
           uint64_t aacSamples = packTime * freq / 90000;
-          //round to nearest packet, assuming all 1024 samples (probably wrong, but meh)
-          aacSamples += 256;//Add a quarter frame of offset to encourage correct rounding
-          aacSamples &= ~0x3FF;
-          //Get closest 90kHz clock time to perfect sample alignment
+          // Once per binary run, determine the AAC sample alignment offset.
+          // This prevents audio phase issues, but assumes all audio tracks have the same clock phase.
+          // If we ever come across files where this is not true, we should change this to a per-track alignment value instead.
+          if (smpPerPkt == 1024) {
+            // 1024 samples per packet is the common path, has faster/simpler logic
+            if (aacSampleAlignment == 0xFFFF) { aacSampleAlignment = aacSamples & 0x3FF; }
+            aacSamples += 512 - aacSampleAlignment; // Add half a frame for rounding
+            aacSamples &= ~0x3FF;
+          } else {
+            if (aacSampleAlignment == 0xFFFF) { aacSampleAlignment = aacSamples % smpPerPkt; }
+            aacSamples += (smpPerPkt / 2) - aacSampleAlignment; // Add half a frame for rounding
+            aacSamples = ((uint64_t)(aacSamples / smpPerPkt)) * smpPerPkt;
+          }
+          // Get closest 90kHz clock time to perfect sample alignment
           packTime = aacSamples * 90000 / freq;
         }
       }

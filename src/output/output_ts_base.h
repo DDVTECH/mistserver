@@ -29,9 +29,10 @@ namespace Mist{
     virtual bool inlineRestartCapable() const{return true;}
     std::map<size_t, bool> first;
     std::map<size_t, uint16_t> contCounters;
-    uint16_t contPAT;
-    uint16_t contPMT;
-    uint16_t contSDT;
+    uint16_t contPAT{0};
+    uint16_t contPMT{0};
+    uint16_t contSDT{0};
+    uint16_t aacSampleAlignment{0xFFFF};
     size_t packCounter; ///\todo update constructors?
     TS::Packet packData;
     uint64_t sendRepeatingHeaders; ///< Amount of ms between PAT/PMT. Zero means do not repeat.

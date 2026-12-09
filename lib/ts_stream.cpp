@@ -647,7 +647,7 @@ namespace TS{
     if (thisCodec == AAC){
       // Parse all the ADTS packets
       uint64_t offsetInPes = 0;
-      uint64_t msRead = 0;
+      uint64_t samplesRead = 0;
 
       if (remainders.count(tid) && remainders[tid].getLength()){
         offsetInPes = std::min(remainders[tid].getTodo(), realPayloadSize);
@@ -677,10 +677,10 @@ namespace TS{
           }
           out.push_back(DTSC::Packet());
           if (adtsPack.getPayloadSize()){
-            out.back().genericFill(timeStamp + msRead, timeOffset, tid, adtsPack.getPayload(),
-                                   adtsPack.getPayloadSize(), bPos, 0);
+            out.back().genericFill(timeStamp + (samplesRead * 1000) / adtsPack.getFrequency(), timeOffset, tid,
+                                   adtsPack.getPayload(), adtsPack.getPayloadSize(), bPos, 0);
             offsetInPes += adtsPack.getCompleteSize();
-            msRead += (adtsPack.getSampleCount() * 1000) / adtsPack.getFrequency();
+            samplesRead += adtsPack.getSampleCount();
           }else{
             offsetInPes++;
           }

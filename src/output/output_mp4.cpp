@@ -17,6 +17,11 @@ std::set<std::string> supportedAudio;
 std::set<std::string> supportedVideo;
 
 namespace Mist{
+  // A live fragment closes once a packet reaches the next fragment's start time. Should timestamps
+  // stop advancing, these limits write what was collected instead of buffering without bound.
+  static const size_t fragMaxBytes = 16 * 1024 * 1024;
+  static const size_t fragMaxParts = 2048;
+
   std::string toUTF16(const std::string &original){
     std::stringstream result;
     result << (char)0xFF << (char)0xFE;
@@ -114,6 +119,7 @@ namespace Mist{
     endTime = 0xffffffffffffffffull;
     realBaseOffset = 1;
     timeOffset = 0;
+    fragOpen = false;
   }
   OutMP4::~OutMP4(){}
 
@@ -1168,6 +1174,9 @@ namespace Mist{
     seekPoint = Output::startTime();
     // for live we use fragmented mode
     if (M.getLive()){fragSeqNum = 0;}
+    fragParts.clear();
+    fragData.truncate(0);
+    fragOpen = false;
 
     sortSet.clear();
     for (std::map<size_t, Comms::Users>::const_iterator subIt = userSelect.begin();
@@ -1272,48 +1281,48 @@ namespace Mist{
       if (nextHeaderTime == 0xffffffffffffffffull){nextHeaderTime = thisPacket.getTime();}
 
       if (thisPacket.getTime() >= nextHeaderTime){
-        if (M.getLive()){
-          if (fragSeqNum > 10){
-            if (liveSeek()){
-              nextHeaderTime = 0xffffffffffffffffull;
-              return;
-            }
-          }
-
-          nextHeaderTime = thisTime + needsLookAhead;
-          if (targetParams.count("recstop")){
-            uint64_t planStop = atoll(targetParams["recstop"].c_str());
-            if (planStop < nextHeaderTime){nextHeaderTime = planStop;}
-          }
-          if (targetParams.count("stop")){
-            uint64_t planStop = atoll(targetParams["stop"].c_str());
-            if (planStop < nextHeaderTime){nextHeaderTime = planStop;}
-          }
-          if (thisTime < nextHeaderTime){sendFragmentHeaderTime(thisTime, nextHeaderTime);}
-        }else{
-          if (startTime || endTime != 0xffffffffffffffffull){
-            sendFragmentHeaderTime(startTime, endTime);
-            nextHeaderTime = endTime;
-          }else{
-            uint32_t mainTrack = M.mainTrack();
-            if (mainTrack == INVALID_TRACK_ID){return;}
-            sendFragmentHeaderTime(thisPacket.getTime(), 0);
-            nextHeaderTime = M.getTimeForFragmentIndex(
-                mainTrack, M.getFragmentIndexForTime(mainTrack, thisPacket.getTime()) + 1);
+        // The fragment being collected is complete: write it, its header built from the packets it holds
+        flushFragment();
+        if (fragSeqNum > 10) {
+          if (liveSeek()) {
+            nextHeaderTime = 0xffffffffffffffffull;
+            fragOpen = false;
+            return;
           }
         }
+
+        nextHeaderTime = thisTime + needsLookAhead;
+        if (targetParams.count("recstop")) {
+          uint64_t planStop = atoll(targetParams["recstop"].c_str());
+          if (planStop < nextHeaderTime) { nextHeaderTime = planStop; }
+        }
+        if (targetParams.count("stop")) {
+          uint64_t planStop = atoll(targetParams["stop"].c_str());
+          if (planStop < nextHeaderTime) { nextHeaderTime = planStop; }
+        }
+        fragOpen = (thisTime < nextHeaderTime);
       }
 
-      // generate content in mdat, meaning: send right parts
-      DONTEVEN_MSG("Sending tid: %zu size: %zu", thisIdx, len);
-      if (webSock) {
-        /* create packet */
-        webBuf.append(dataPointer, len);
-      }else{
-        H.Chunkify(dataPointer, len, myConn);
+      // Collect the packet; flushFragment() writes it with the fragment it ended up in
+      if (fragOpen) {
+        bufferedPart part;
+        part.trackID = thisIdx;
+        part.time = thisPacket.getTime();
+        part.dataStart = fragData.size();
+        part.size = len;
+        part.keyframe = thisPacket.getFlag("keyframe");
+        part.isVideo = (M.getType(thisIdx) == "video");
+        part.offset = thisPacket.hasMember("offset") ? thisPacket.getInt("offset") : 0;
+        if (fragData.append(dataPointer, len)) {
+          fragParts.push_back(part);
+        } else {
+          WARN_MSG("Could not buffer a packet of %zu bytes for track %zu, skipping it", len, thisIdx);
+        }
+        if (fragData.size() >= fragMaxBytes || fragParts.size() >= fragMaxParts) { flushFragment(); }
       }
+      return;
     }
-    
+
     keyPart firstKeyPart = *sortSet.begin();
     if (!M.trackLoaded(firstKeyPart.trackID)){
       onFail("Stream shutting down mid-playback");
@@ -1522,7 +1531,175 @@ namespace Mist{
     }
     webSock->sendFrame(r.toString());
   }
-  
+
+  /// Writes the live fragment collected in fragParts/fragData: a moof built from those packets,
+  /// followed by an mdat holding exactly their bytes.
+  void OutMP4::flushFragment() {
+    if (!fragParts.size()) { return; }
+
+    // Every selected track gets a TRAF, also one without packets in this fragment.
+    // Fun fact! Firefox cares about the ordering here.
+    // It doesn't care about the order or track IDs in the header.
+    // But - the first TRAF must be a video TRAF, if video is present.
+    std::deque<size_t> sortedTracks;
+    std::set<size_t> listedTracks;
+    bool hasAudio = false;
+    for (std::map<size_t, Comms::Users>::const_iterator subIt = userSelect.begin(); subIt != userSelect.end(); subIt++) {
+      if (!M.trackLoaded(subIt->first)) { continue; }
+      listedTracks.insert(subIt->first);
+      if (M.getType(subIt->first) == "video") {
+        sortedTracks.push_front(subIt->first);
+      } else {
+        if (!hasAudio && M.getType(subIt->first) == "audio") { hasAudio = true; }
+        sortedTracks.push_back(subIt->first);
+      }
+    }
+    // A track that was dropped after its packets were collected still needs a TRAF for them
+    for (std::deque<bufferedPart>::iterator it = fragParts.begin(); it != fragParts.end(); ++it) {
+      if (listedTracks.count(it->trackID)) { continue; }
+      listedTracks.insert(it->trackID);
+      if (it->isVideo) {
+        sortedTracks.push_front(it->trackID);
+      } else {
+        sortedTracks.push_back(it->trackID);
+      }
+    }
+
+    // A sample lasts until the next packet of its track in this fragment. The last one of a track
+    // takes the duration the metadata has for it, or else that of the sample before it.
+    std::vector<uint32_t> durations(fragParts.size(), 0);
+    std::map<size_t, size_t> lastOfTrack; // track -> index of its last packet in fragParts
+    std::map<size_t, uint32_t> lastDuration; // track -> the last duration that was derived
+    for (size_t i = 0; i < fragParts.size(); ++i) {
+      size_t tid = fragParts[i].trackID;
+      std::map<size_t, size_t>::iterator prev = lastOfTrack.find(tid);
+      if (prev != lastOfTrack.end()) {
+        uint64_t prevTime = fragParts[prev->second].time;
+        durations[prev->second] = fragParts[i].time > prevTime ? fragParts[i].time - prevTime : 0;
+        lastDuration[tid] = durations[prev->second];
+      }
+      lastOfTrack[tid] = i;
+    }
+    for (std::map<size_t, size_t>::iterator it = lastOfTrack.begin(); it != lastOfTrack.end(); ++it) {
+      uint32_t dur = 0;
+      if (M.trackLoaded(it->first)) {
+        DTSC::Parts parts(M.parts(it->first));
+        size_t partIdx = M.getPartIndex(fragParts[it->second].time, it->first);
+        if (partIdx >= parts.getFirstValid() && partIdx < parts.getEndValid()) { dur = parts.getDuration(partIdx); }
+      }
+      if (!dur && lastDuration.count(it->first)) { dur = lastDuration[it->first]; }
+      durations[it->second] = dur;
+    }
+
+    size_t seqNum = fragSeqNum++;
+    // Two passes: the data offsets count from the start of the moof, so they need its size, and
+    // that size does not depend on their values.
+    uint64_t moofSize = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+      MP4::MOOF moofBox;
+      MP4::MFHD mfhdBox;
+      mfhdBox.setSequenceNumber(seqNum);
+      moofBox.setContent(mfhdBox, 0);
+      unsigned int moofIndex = 1;
+
+      for (std::deque<size_t>::iterator it = sortedTracks.begin(); it != sortedTracks.end(); ++it) {
+        size_t tid = *it;
+        MP4::TRAF trafBox;
+        MP4::TFHD tfhdBox;
+
+        tfhdBox.setFlags(MP4::tfhdSampleFlag | MP4::tfhdBaseIsMoof);
+        tfhdBox.setTrackID(tid + 1);
+        tfhdBox.setDefaultSampleDuration(444);
+        tfhdBox.setDefaultSampleSize(444);
+        tfhdBox.setDefaultSampleFlags(tid == vidTrack ? (MP4::noIPicture | MP4::noKeySample) : (MP4::isIPicture | MP4::isKeySample));
+        unsigned int trafOffset = 0;
+        trafBox.setContent(tfhdBox, trafOffset++);
+
+        // The decode time of this track's first sample here; a track without samples in this
+        // fragment gets the time the fragment starts at.
+        uint64_t firstTime = fragParts[0].time;
+        std::map<size_t, size_t>::iterator last = lastOfTrack.find(tid);
+        if (last != lastOfTrack.end()) {
+          for (size_t i = 0; i <= last->second; ++i) {
+            if (fragParts[i].trackID == tid) {
+              firstTime = fragParts[i].time;
+              break;
+            }
+          }
+        }
+        MP4::TFDT tfdtBox;
+        tfdtBox.setBaseMediaDecodeTime(firstTime > (uint64_t)timeOffset ? firstTime - timeOffset : 0);
+        trafBox.setContent(tfdtBox, trafOffset++);
+
+        if (last != lastOfTrack.end()) {
+          for (size_t i = 0; i <= last->second; ++i) {
+            const bufferedPart & part = fragParts[i];
+            if (part.trackID != tid) { continue; }
+
+            MP4::TRUN trunBox;
+            trunBox.setFlags(MP4::trundataOffset | MP4::trunfirstSampleFlags | MP4::trunsampleSize |
+                             MP4::trunsampleDuration | MP4::trunsampleOffsets);
+            trunBox.setDataOffset(moofSize + 8 + part.dataStart);
+
+            bool isKeyFrame = part.isVideo ? part.keyframe : true;
+            trunBox.setFirstSampleFlags(isKeyFrame ? (MP4::isKeySample | MP4::isIPicture) : (MP4::noKeySample | MP4::noIPicture));
+
+            MP4::trunSampleInformation sampleInfo;
+            sampleInfo.sampleSize = part.size;
+            sampleInfo.sampleDuration = durations[i];
+            sampleInfo.sampleOffset = part.offset;
+            trunBox.setSampleInformation(sampleInfo, 0);
+            trafBox.setContent(trunBox, trafOffset++);
+          }
+        }
+        moofBox.setContent(trafBox, moofIndex);
+        moofIndex++;
+      }
+
+      // Oh god why do we do this.
+      if (chromeWorkaround && hasAudio && fragSeqNum == 0) {
+        if (pass) { INFO_MSG("Activating Chrome MP4 compatibility workaround!"); }
+        MP4::TRAF trafBox;
+        MP4::TRUN trunBox;
+        trunBox.setFlags(MP4::trundataOffset | MP4::trunfirstSampleFlags | MP4::trunsampleSize | MP4::trunsampleDuration);
+        trunBox.setDataOffset(0);
+        trunBox.setFirstSampleFlags(MP4::isIPicture | MP4::noKeySample);
+        MP4::trunSampleInformation sampleInfo;
+        sampleInfo.sampleSize = 0;
+        sampleInfo.sampleDuration = -1;
+        trunBox.setSampleInformation(sampleInfo, 0);
+        trafBox.setContent(trunBox, 0);
+        moofBox.setContent(trafBox, moofIndex);
+        moofIndex++;
+      }
+
+      if (!pass) {
+        moofSize = moofBox.boxedSize();
+        continue;
+      }
+
+      uint64_t mdatSize = 8 + fragData.size();
+      realBaseOffset += headerSize * sortedTracks.size();
+      realBaseOffset += (moofBox.boxedSize() + mdatSize);
+
+      H.Chunkify(moofBox.asBox(), moofBox.boxedSize(), myConn);
+
+      char mdatHeader[8] = {0x00, 0x00, 0x00, 0x00, 'm', 'd', 'a', 't'};
+      Bit::htobl(mdatHeader, mdatSize);
+      H.Chunkify(mdatHeader, 8, myConn);
+      // A chunk of zero bytes would end the response
+      if (fragData.size()) { H.Chunkify(fragData, fragData.size(), myConn); }
+    }
+    fragParts.clear();
+    fragData.truncate(0);
+  }
+
+  /// Writes the last collected live fragment before the output finishes.
+  bool OutMP4::onFinish() {
+    if (!webSock) { flushFragment(); }
+    return HTTPOutput::onFinish();
+  }
+
   void OutMP4::dropTrack(size_t trackId, const std::string &reason, bool probablyBad){
     if (webSock && (reason == "EOP: data wait timeout" || reason == "disappeared from metadata") && possiblyReselectTracks(currentTime())){
       return;

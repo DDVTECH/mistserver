@@ -102,6 +102,8 @@ namespace Mist{
     void onWebsocketConnect();
     void onWebsocketFrame();
     virtual void dropTrack(size_t trackId, const std::string &reason, bool probablyBad = true);
+    virtual bool onFinish();
+
   protected:
     bool isFileTarget(){return isRecording();}
     void sendWebsocketCodecData(const std::string& type);
@@ -139,6 +141,23 @@ namespace Mist{
 
     std::string protectionHeader(size_t idx);
     Util::ResizeablePointer webBuf;
+
+    // Live fragmented output: the packets of the fragment being collected. The fragment's header is
+    // built from these packets once the fragment is complete, so the moof always describes exactly
+    // the bytes that follow in its mdat, also when one track has a gap.
+    struct bufferedPart {
+        size_t trackID;
+        uint64_t time;
+        size_t dataStart; // position of the packet's data in fragData
+        size_t size;
+        bool keyframe;
+        bool isVideo;
+        int64_t offset;
+    };
+    std::deque<bufferedPart> fragParts;
+    Util::ResizeablePointer fragData;
+    bool fragOpen; // whether packets are being collected into a fragment
+    void flushFragment();
   };
 }// namespace Mist
 

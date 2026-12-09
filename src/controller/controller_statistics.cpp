@@ -2043,21 +2043,21 @@ void Controller::fillTotals(JSON::Value &req, JSON::Value &rep){
     if (fields & STAT_TOT_BPS_UP){d.append(it->second.upbps);}
     if (fields & STAT_TOT_PERCLOST){
       if (it->second.pktCount > 0){
-        d.append((it->second.pktLost*100)/it->second.pktCount);
+        d.append((double)(it->second.pktLost * 100) / it->second.pktCount);
       }else{
         d.append(0);
       }
     }
     if (fields & STAT_TOT_PERCRETRANS){
       if (it->second.pktCount > 0){
-        d.append((it->second.pktRetransmit*100)/it->second.pktCount);
+        d.append((double)(it->second.pktRetransmit * 100) / it->second.pktCount);
       }else{
         d.append(0);
       }
     }
     if (fields & STAT_TOT_PERCRECOVER) {
       if (it->second.pktLost > 0) {
-        d.append((it->second.pktRecover * 100) / it->second.pktLost);
+        d.append((double)(it->second.pktRecover * 100) / it->second.pktLost);
       } else {
         d.append(0);
       }

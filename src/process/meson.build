@@ -32,21 +32,6 @@ executables += {
 }
 
 executables += {
-    'name' : 'MistProcLivepeer',
-    'sources' : [
-        files('process.hpp', 'process_livepeer.cpp'),
-        input_cpp,
-        output_http_cpp,
-        output_ts_base_cpp,
-        output_cpp,
-        io_cpp,
-        header_tgts
-    ],
-    'deps' :[libmist_dep],
-    'defines': [],
-}
-
-executables += {
     'name' : 'MistProcComposer',
     'sources' : [
         files('process.hpp', 'process_composer.cpp'),

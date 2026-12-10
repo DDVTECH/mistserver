@@ -1,6 +1,7 @@
 #include "shared_memory.h"
 
 #include "cache.h"
+#include "config.h"
 #include "defines.h"
 #include "timing.h"
 #include "util.h"
@@ -382,6 +383,12 @@ namespace IPC{
       } else {
         int i = 0;
         while (i < 11 && handle == -1 && autoBackoff) {
+          // A process that was asked to stop does not wait for a page any longer: the backoff adds up to ~20 s,
+          // and the page it waits for usually belongs to a buffer that is stopping too.
+          if (Util::Config::stop_requested) {
+            INFO_MSG("Not waiting for page %s any longer: this process is stopping", name.c_str());
+            break;
+          }
           i++;
           Util::wait(Util::expBackoffMs(i - 1, 10, 10000));
           handle = fnOpen(O_RDWR);

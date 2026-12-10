@@ -2375,21 +2375,23 @@ namespace Mist{
       INFO_MSG("Buffer completely played out");
       return 0;
     }
+
+    std::set<size_t> selTracks;
+    buffer.getTrackList(selTracks);
+
     // check if we have a next seek point for every track that is selected
     if (bufSize != userSelect.size()){
       INFO_MSG("Buffer/select mismatch: %zu/%zu - correcting", buffer.size(), userSelect.size());
       std::set<size_t> dropTracks;
       if (bufSize < userSelect.size()){
         // prepare to drop any selectedTrack without buffer entry
-        for (std::map<size_t, Comms::Users>::iterator it = userSelect.begin(); it != userSelect.end(); ++it){
-          if (!buffer.hasEntry(it->first)){dropTracks.insert(it->first);}
+        for (const auto & it : userSelect) {
+          if (!buffer.hasEntry(it.first)) { dropTracks.insert(it.first); }
         }
       }else{
         // prepare to drop any buffer entry without selectedTrack
-        buffer.getTrackList(dropTracks);
-        for (std::map<size_t, Comms::Users>::iterator it = userSelect.begin(); it != userSelect.end(); ++it){
-          dropTracks.erase(it->first);
-        }
+        dropTracks = selTracks;
+        for (const auto & it : userSelect) { dropTracks.erase(it.first); }
       }
       if (!dropTracks.size()) {
         Util::logExitReason(ER_INTERNAL_ERROR, "Could not equalize tracks");
@@ -2400,14 +2402,14 @@ namespace Mist{
       }
       // actually drop what we found.
       // if both of the above cases occur, the next prepareNext iteration will take care of that
-      for (std::set<size_t>::iterator it = dropTracks.begin(); it != dropTracks.end(); ++it){
-        dropTrack(*it, "seek/select mismatch");
-      }
+      for (const auto & T : dropTracks) { dropTrack(T, "seek/select mismatch"); }
       return 1;
     }
 
-    Util::sortedPageInfo nxt;
+    // Store lowest Nowms value of the selected tracks, for checking lookahead.
+    uint64_t lookTime = M.getNowms(selTracks);
 
+    Util::sortedPageInfo nxt;
     uint64_t nextTime;
     size_t trackTries = 0;
     std::map<size_t, IPC::sharedPage>::iterator cPageIt;
@@ -2427,9 +2429,9 @@ namespace Mist{
         return 2000;
       }
 
-      // Ensure we have the lookahead available
-      if (needsLookAhead && M.getLive() && M.getNowms(nxt.tid) < nxt.time + needsLookAhead){
-        int64_t waitTime = (nxt.time + needsLookAhead) - M.getNowms(nxt.tid);
+      // Ensure we have the lookahead available, return estimated wait time if not
+      if (needsLookAhead && M.getLive() && lookTime < nxt.time + needsLookAhead) {
+        int64_t waitTime = nxt.time + needsLookAhead - lookTime;
         if (meta.reloadReplacedPagesIfNeeded()) { return 1; }
         return waitTime > 0 ? waitTime : 1;
       }

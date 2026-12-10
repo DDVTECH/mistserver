@@ -122,8 +122,8 @@ namespace Mist{
     std::set<keyPart> sortSet; // needed for unfragmented MP4, remembers the order of keyparts
 
     // variables for fragmented
-    size_t fragSeqNum;       // the sequence number of the next keyframe/fragment when producing
-                             // fragmented MP4's
+    size_t fragSeqNum{0}; // the sequence number of the next keyframe/fragment when producing
+                          // fragmented MP4's
     size_t vidTrack;         // the video track we use as fragmenting base
     uint64_t realBaseOffset; // base offset for every moof packet
     // from sendnext

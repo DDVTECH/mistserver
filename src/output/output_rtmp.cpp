@@ -2518,8 +2518,13 @@ namespace Mist {
               diff = 0x100000000ull;
               WARN_MSG("Timestamp for %s went from %" PRIu64 " to %" PRIu64 " (decreased by 32-bit rollover): compensating", trackType(next.msg_type_id), ltt, tagTime);
             }else{
+              if (diff < 15000) {
+                WARN_MSG("Packet for %s arrived %" PRIu64 "ms late: dropping", trackType(next.msg_type_id), diff);
+                break;
+              }
               diff += 1;
-              WARN_MSG("Timestamp for %s went from %" PRIu64 " to %" PRIu64 " (decreased by %" PRIu64 "): compensating", trackType(next.msg_type_id), ltt, tagTime, diff);
+              WARN_MSG("Timestamp for %s went from %" PRIu64 " to %" PRIu64 " (decreased by %" PRIu64 "): compensating",
+                       trackType(next.msg_type_id), ltt, tagTime, diff);
             }
             trackOffset[reTrack] += diff;
             tagTime += diff;
@@ -2560,12 +2565,12 @@ namespace Mist {
           }
           ltt = tagTime;
           if (ltt){
-            for (std::map<size_t, uint64_t>::iterator it = lastTagTime.begin(); it != lastTagTime.end(); ++it){
-              if (it->first == reTrack) { continue; }
-              size_t iIdx = reTrackToID[it->first];
-              if (it->second + 100 < ltt){
-                meta.setNowms(iIdx, ltt-100);
-                it->second = ltt-100;
+            for (auto & it : lastTagTime) {
+              if (it.first == reTrack) { continue; }
+              size_t iIdx = reTrackToID[it.first];
+              if (it.second + 250 < ltt) {
+                meta.setNowms(iIdx, ltt - 250);
+                it.second = ltt - 250;
               }
             }
           }

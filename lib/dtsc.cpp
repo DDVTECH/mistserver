@@ -2626,6 +2626,17 @@ namespace DTSC{
     return t.track.getInt(t.trackNowmsField);
   }
 
+  /// Returns the lowest Nowms value in the given track list, ignoring limiters.
+  uint64_t Meta::getNowms(const std::set<size_t> & trks) const {
+    uint64_t ret = 0;
+    for (const auto & trk : tracks) {
+      if (!trks.count(trk.first)) continue;
+      uint64_t trkNow = trk.second.track.getInt(trk.second.trackNowmsField);
+      if (!ret || trkNow < ret) { ret = trkNow; }
+    }
+    return ret;
+  }
+
   uint64_t Meta::getDuration(size_t trackIdx) const{
     if (isLimited){return getLastms(trackIdx) - getFirstms(trackIdx);}
     const DTSC::Track &t = tracks.at(trackIdx);

@@ -1166,8 +1166,7 @@ namespace Mist{
     headerSize = mp4HeaderSize(fileSize, M.getLive());
 
     seekPoint = Output::startTime();
-    // for live we use fragmented mode
-    if (M.getLive()){fragSeqNum = 0;}
+    fragSeqNum = 0;
 
     sortSet.clear();
     for (std::map<size_t, Comms::Users>::const_iterator subIt = userSelect.begin();

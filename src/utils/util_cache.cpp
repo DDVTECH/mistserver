@@ -25,21 +25,38 @@
 #include <unistd.h>
 #include <unordered_map>
 
-#if !defined(__APPLE__)
-
-#include <sys/inotify.h>
-int inotFd{-1};
-std::set<int> wdTop, wdLower, wdFiles;
-std::unordered_map<int, std::string> watchPaths;
-
-#else
+#if defined(__APPLE__)
 
 #include <CoreServices/CoreServices.h>
 #include <dispatch/dispatch.h>
 
-int fsPipe[2]{-1, -1};
 FSEventStreamRef fsStream{nullptr};
 dispatch_queue_t fsQueue{nullptr};
+
+#elif defined(__CYGWIN__)
+
+#define NOMINMAX
+#include <sys/cygwin.h>
+#include <windows.h>
+
+HANDLE fsDir{INVALID_HANDLE_VALUE}, fsStop{nullptr};
+OVERLAPPED fsOverlapped{};
+DWORD fsBuffer[16384];
+std::thread fsThread;
+
+#else
+
+#include <sys/inotify.h>
+
+int inotFd{-1};
+std::set<int> wdTop, wdLower, wdFiles;
+std::unordered_map<int, std::string> watchPaths;
+
+#endif
+
+#if defined(__APPLE__) || defined(__CYGWIN__)
+
+int fsPipe[2]{-1, -1};
 std::string fsRoot;
 std::mutex fsMutex;
 std::set<std::string> fsChanges;
@@ -159,7 +176,7 @@ void markUnreadable(const std::string & dirPath) {
   unreadableDirs.insert(dirPath);
 }
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__CYGWIN__)
 /// Sets up the inotify watch for the given path, mask specifies the events, watchSet contains the inotify fds
 bool addWatch(const std::string & path, uint32_t mask, std::set<int> & watchSet) {
   int wd = inotify_add_watch(inotFd, path.c_str(), mask);
@@ -195,9 +212,9 @@ std::vector<std::string> listSubdirectories(const std::string & path) {
   return subdirectories;
 }
 
-/// Watches a cache directory, on Apple the FSEvents stream already covers the whole tree
+/// Watches a cache directory, on Apple and Windows the recursive watch already covers the whole tree
 void watchDirectory(const std::string & path, unsigned int level) {
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__CYGWIN__)
   uint32_t flags = IN_CREATE | IN_MOVED_TO | IN_ONLYDIR | IN_MOVED_FROM | (level < 2 ? 0 : IN_DELETE | IN_CLOSE_WRITE);
   std::lock_guard<std::mutex> lock(attributeMutex);
   addWatch(path, flags, level < 2 ? wdTop : wdLower);
@@ -246,7 +263,7 @@ void scanCacheDirectory(const std::string & path, unsigned int level, std::unord
 void addScannedFiles(const std::unordered_map<std::string, cacheAttribute> & files) {
   for (const auto & file : files) {
     updateAttribute(file.first, &file.second);
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__CYGWIN__)
     addWatch(file.first, IN_MOVED_TO | IN_MODIFY | IN_ATTRIB | IN_DELETE | IN_DELETE_SELF, wdFiles);
 #endif
   }
@@ -288,7 +305,7 @@ void initCache(const std::string & path) {
 /// Rebuilds the cache watch state and then calls initialise
 void rebuildCache(const std::string & path) {
   INFO_MSG("Rebuilding cache accounting at '%s' after lost filesystem events", path.c_str());
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__CYGWIN__)
   for (std::unordered_map<int, std::string>::const_iterator it = watchPaths.begin(); it != watchPaths.end(); ++it) {
     if (inotify_rm_watch(inotFd, it->first) == -1 && errno != EINVAL)
       WARN_MSG("Could not remove cache watch %d: %s", it->first, strerror(errno));
@@ -331,6 +348,17 @@ void rebuildCache(const std::string & path) {
   }
 }
 
+#if defined(__APPLE__) || defined(__CYGWIN__)
+/// Wakes up the event loop to apply the queued changes
+void wakeEventLoop() {
+  char byte = 1;
+  ssize_t result;
+  do { result = write(fsPipe[1], &byte, 1); } while (result == -1 && errno == EINTR);
+
+  // EAGAIN means a previous notification already made the pipe readable
+  if (result == -1 && errno != EAGAIN) { ERROR_MSG("Could not notify cache event loop: %s", strerror(errno)); }
+}
+
 #if defined(__APPLE__)
 /// Queues changed files for the event loop, as FSEvents calls this from its own dispatch queue
 void fsEventsCallback(ConstFSEventStreamRef, void *, size_t count, void *paths, const FSEventStreamEventFlags flags[],
@@ -362,15 +390,55 @@ void fsEventsCallback(ConstFSEventStreamRef, void *, size_t count, void *paths, 
     }
     if (fsRescan) { fsChanges.clear(); }
   }
-  char byte = 1;
-  ssize_t result;
-  do { result = write(fsPipe[1], &byte, 1); } while (result == -1 && errno == EINTR);
-
-  // EAGAIN means a previous notification already makes the pipe readable.
-  if (result == -1 && errno != EAGAIN) { ERROR_MSG("Could not notify cache event loop: %s", strerror(errno)); }
+  wakeEventLoop();
+}
+#else
+/// Requests the next changes below the cache root, the system buffers changes in between requests
+bool armFsEvents() {
+  const DWORD filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES |
+    FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+  return ReadDirectoryChangesW(fsDir, fsBuffer, sizeof(fsBuffer), TRUE, filter, nullptr, &fsOverlapped, nullptr);
 }
 
-/// Starts the FSEvents stream for the given path, and the pipe that wakes up the event loop
+/// Queues changed files for the event loop, from its own thread as the event loop cannot wait on Windows handles
+void fsEventsThread() {
+  HANDLE waits[] = {fsOverlapped.hEvent, fsStop};
+  DWORD bytes = 0;
+  while (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0) {
+    if (!GetOverlappedResult(fsDir, &fsOverlapped, &bytes, FALSE)) { break; }
+    {
+      std::lock_guard<std::mutex> lock(fsMutex);
+      // A zero byte result means the system buffer overflowed
+      if (!bytes) { fsRescan = true; }
+      const FILE_NOTIFY_INFORMATION *info;
+      for (const char *ptr = bytes ? (const char *)fsBuffer : nullptr; ptr;
+           ptr = info->NextEntryOffset ? ptr + info->NextEntryOffset : nullptr) {
+        info = (const FILE_NOTIFY_INFORMATION *)ptr;
+        const std::wstring name(info->FileName, info->FileNameLength / sizeof(WCHAR));
+        char relative[PATH_MAX];
+        if (cygwin_conv_path(CCP_WIN_W_TO_POSIX | CCP_RELATIVE, name.c_str(), relative, sizeof(relative))) { continue; }
+
+        // Non-hidden files only exist in level 2 directories, above that only directories appearing or moving matter
+        const std::string change = relative;
+        const size_t level = std::count(change.begin(), change.end(), '/');
+        const bool isCachedFile = level == 2 && change[change.rfind('/') + 1] != '.';
+        const bool isChangedDir = level < 2 && info->Action != FILE_ACTION_MODIFIED;
+        if (isCachedFile || isChangedDir) { fsChanges.insert(change); }
+      }
+      if (fsRescan) { fsChanges.clear(); }
+    }
+    wakeEventLoop();
+    if (!armFsEvents()) { break; }
+  }
+  const DWORD error = GetLastError();
+  if (WaitForSingleObject(fsStop, 0) == WAIT_OBJECT_0) { return; }
+  ERROR_MSG("Stopped receiving cache directory changes (error %lu) -> exiting", (unsigned long)error);
+  Util::Config::is_active = false;
+  wakeEventLoop();
+}
+#endif
+
+/// Starts the recursive watch for the given path, and the pipe that wakes up the event loop
 bool startFsEvents(const std::string & path) {
   auto fail = [](const std::string & message) {
     ERROR_MSG("%s", message.c_str());
@@ -387,6 +455,7 @@ bool startFsEvents(const std::string & path) {
     if (fcntl(fd, F_SETFL, O_NONBLOCK) != -1 && fcntl(fd, F_SETFD, FD_CLOEXEC) != -1) { continue; }
     return fail(std::string("Could not configure cache notification pipe: ") + strerror(errno));
   }
+#if defined(__APPLE__)
   fsQueue = dispatch_queue_create("org.mistserver.cache.fsevents", DISPATCH_QUEUE_SERIAL);
   CFStringRef root = CFStringCreateWithFileSystemRepresentation(nullptr, fsRoot.c_str());
   if (!fsQueue || !root) {
@@ -404,6 +473,19 @@ bool startFsEvents(const std::string & path) {
   if (!fsStream) { return fail("Could not create cache FSEvents stream"); }
   FSEventStreamSetDispatchQueue(fsStream, fsQueue);
   if (!FSEventStreamStart(fsStream)) { return fail("Could not start cache FSEvents stream"); }
+#else
+  wchar_t *winRoot = (wchar_t *)cygwin_create_path(CCP_POSIX_TO_WIN_W, fsRoot.c_str());
+  if (!winRoot) { return fail("Could not convert cache path '" + fsRoot + "': " + strerror(errno)); }
+  fsDir = CreateFileW(winRoot, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
+  free(winRoot);
+  fsOverlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  fsStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (fsDir == INVALID_HANDLE_VALUE || !fsOverlapped.hEvent || !fsStop || !armFsEvents()) {
+    return fail("Could not watch cache directory '" + fsRoot + "': error " + std::to_string(GetLastError()));
+  }
+  fsThread = std::thread(fsEventsThread);
+#endif
   return true;
 }
 
@@ -430,11 +512,17 @@ bool applyDirectoryChange(const std::string & dirPath, unsigned int level) {
   return true;
 }
 
-/// Stops the FSEvents stream, and waits for queued callbacks as those use the global state
+/// Stops the recursive watch, and waits for queued callbacks as those use the global state
 void stopFsEvents() {
+#if defined(__APPLE__)
   FSEventStreamStop(fsStream);
   FSEventStreamInvalidate(fsStream);
   dispatch_sync_f(fsQueue, nullptr, [](void *) {});
+#else
+  SetEvent(fsStop);
+  fsThread.join();
+  CloseHandle(fsDir);
+#endif
 }
 #endif
 
@@ -647,7 +735,7 @@ int main(int argc, char **argv) {
     INFO_MSG("Created new cache directory at '%s'", path.c_str());
   }
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__CYGWIN__)
   inotFd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
   if (inotFd == -1) {
     ERROR_MSG("Could not initialise inotify instance: %s", strerror(errno));
@@ -743,7 +831,7 @@ int main(int argc, char **argv) {
     }
   }
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__CYGWIN__)
   evLp.addSocket(inotFd, [&](void *) {
     char data[4096];
     ssize_t data_len;
@@ -861,7 +949,7 @@ int main(int argc, char **argv) {
 
   conf.activate();
   while (conf.is_active) evLp.await(10000);
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__CYGWIN__)
   stopFsEvents();
 #endif
   return 0;

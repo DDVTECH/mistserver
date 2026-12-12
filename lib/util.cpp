@@ -72,6 +72,7 @@ namespace Util{
   /// Helper function that will attempt to create the given path if it not yet exists.
   /// Returns true if path exists or was successfully created, false otherwise.
   bool createPath(const std::string & path, bool silent) {
+    if (path.empty()) return true;
 #if defined(_WIN32)
     int ret = _mkdir(path.c_str());
 #else

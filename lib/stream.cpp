@@ -627,7 +627,7 @@ bool Util::startInput(std::string streamname, std::string filename, bool forkFir
   while (++sleeps < 240 && streamStat != STRMSTAT_OFF && streamStat != STRMSTAT_READY &&
          (!isProvider || streamStat != STRMSTAT_WAIT)){
     if (streamStat == STRMSTAT_BOOT && overrides.count("throughboot")){break;}
-    if (Util::Config::stop_requested){
+    if (!Util::Config::is_active){
       INFO_MSG("Not waiting for stream %s (status %u) any longer: this process is stopping", streamname.c_str(), streamStat);
       return false;
     }
@@ -754,7 +754,7 @@ bool Util::startInput(std::string streamname, std::string filename, bool forkFir
 
   unsigned int waiting = 0;
   while (!streamAlive(streamname) && ++waiting < 240){
-    if (Util::Config::stop_requested){
+    if (!Util::Config::is_active){
       INFO_MSG("Not waiting for stream %s to come online any longer: this process is stopping", streamname.c_str());
       break;
     }

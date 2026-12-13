@@ -1128,7 +1128,8 @@ namespace Mist{
       return;
     }
 
-    meta.reInit(streamName, false);
+    // The buffer we just started may be stopping along with us: do not wait for its metadata page once we are stopping
+    meta.reInit(streamName, false, true, &Util::Config::is_active);
 
     if (!openStreamSource()){
       Util::logExitReason(ER_READ_START_FAILURE, "Unable to connect to source");

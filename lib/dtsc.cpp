@@ -1019,12 +1019,12 @@ namespace DTSC{
   /// Calls clear(), then initializes freshly.
   /// If stream name is set, uses shared memory backing.
   /// If stream name is empty, uses non-shared memory backing.
-  void Meta::reInit(const std::string &_streamName, bool master, bool autoBackOff){
+  void Meta::reInit(const std::string &_streamName, bool master, bool autoBackOff, const bool *keepWaiting){
     clear();
     if (_streamName == ""){
       sBufMem();
     }else{
-      sBufShm(_streamName, DEFAULT_TRACK_COUNT, master, autoBackOff);
+      sBufShm(_streamName, DEFAULT_TRACK_COUNT, master, autoBackOff, keepWaiting);
     }
     streamInit();
     if (isMaster && !stream.isReady()) {
@@ -1238,7 +1238,7 @@ namespace DTSC{
 
   /// Initializes shared memory backed mode, with enough room for the given track count.
   /// Should not be called repeatedly, nor to switch modes.
-  void Meta::sBufShm(const std::string &_streamName, size_t trackCount, bool master, bool autoBackOff){
+  void Meta::sBufShm(const std::string &_streamName, size_t trackCount, bool master, bool autoBackOff, const bool *keepWaiting){
     isMaster = master;
     if (isMaster){HIGH_MSG("Creating meta page for stream %s", _streamName.c_str());}
 
@@ -1262,7 +1262,7 @@ namespace DTSC{
       streamPage.master = false;
       stream = Util::RelAccX(streamPage.mapped, false);
     }else{
-      streamPage.init(pageName, bufferSize, false, autoBackOff);
+      streamPage.init(pageName, bufferSize, false, autoBackOff, false, keepWaiting);
       if (!streamPage.mapped){
         if (master || autoBackOff) { INFO_MSG("Page %s not found", pageName); }
         return;

@@ -20,8 +20,11 @@
 #include "timing.h"
 
 #include <arpa/inet.h>
+#include <bitset>
 #include <cstdlib>
 #include <ifaddrs.h>
+#include <map>
+#include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -133,6 +136,36 @@ bool Socket::Address::is4in6() const {
   return ip[5] == 0xffff;
 }
 
+/// True for 127.0.0.0/8, its IPv4-mapped form, and ::1.
+bool Socket::Address::isLoopback() const {
+  if (!*this) { return false; }
+  if (family() == AF_INET) {
+    const uint8_t *ip = ipPtr();
+    return ip[0] == 127;
+  }
+  if (family() == AF_INET6) {
+    const uint8_t *ip = ipPtr();
+    if (is4in6()) { return ip[12] == 127; }
+    return !memcmp(ip, "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\001", 16);
+  }
+  return false;
+}
+
+/// True for 0.0.0.0, its IPv4-mapped form, and ::.
+bool Socket::Address::isWildcard() const {
+  if (!*this) { return false; }
+  if (family() == AF_INET) {
+    const uint8_t *ip = ipPtr();
+    return !ip[0] && !ip[1] && !ip[2] && !ip[3];
+  }
+  if (family() == AF_INET6) {
+    const uint8_t *ip = ipPtr();
+    if (is4in6()) { return !ip[12] && !ip[13] && !ip[14] && !ip[15]; }
+    return !memcmp(ip, "\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000", 16);
+  }
+  return false;
+}
+
 Socket::Address::operator bool() const {
   return addr.size();
 }
@@ -151,10 +184,16 @@ uint16_t Socket::Address::port() const {
   return 0;
 }
 
+void Socket::Address::setPort(uint16_t port) {
+  sa_family_t f = family();
+  if (f == AF_INET) { ((sockaddr_in *)(sockaddr *)(*this))->sin_port = htons(port); }
+  if (f == AF_INET6) { ((sockaddr_in6 *)(sockaddr *)(*this))->sin6_port = htons(port); }
+}
+
 std::string Socket::Address::host() const {
   sa_family_t f = family();
   if (f == AF_INET) {
-    // IPv4 - pretty easy, we simply convert to dotted-decimals notation and append the port
+    // IPv4 - pretty easy, we simply convert to dotted-decimals notation
     const sockaddr_in *A = (const sockaddr_in *)(sockaddr *)(*this);
     uint8_t *ip = (uint8_t *)&(A->sin_addr);
     return std::to_string(ip[0]) + '.' + std::to_string(ip[1]) + '.' + std::to_string(ip[2]) + '.' + std::to_string(ip[3]);
@@ -519,6 +558,66 @@ Socket::Address Socket::getPeerName(int fd) {
   socklen_t len = sizeof(tmpaddr);
   if (getpeername(fd, (sockaddr *)&tmpaddr, &len)) { return Socket::Address(); }
   return Socket::Address(&tmpaddr, len);
+}
+
+/// Returns a random address with a random port inside the given IPv4 or IPv6 range,
+/// e.g. "127.0.0.0/24" or "::1/128".
+Socket::Address Socket::getRandomIP(const std::string & range, const uint32_t portMin, const uint32_t portMax) {
+  size_t pos = range.find('/');
+  if (pos == std::string::npos) {
+    FAIL_MSG("No valid subnet mask in %s -- could not generate an address!", range.c_str());
+    return Socket::Address();
+  }
+
+  uint8_t ip[16];
+  std::string ipStr = range.substr(0, pos);
+  size_t ipLen = 4;
+  if (inet_pton(AF_INET, ipStr.c_str(), ip) != 1) {
+    ipLen = 16;
+    if (inet_pton(AF_INET6, ipStr.c_str(), ip) != 1) {
+      FAIL_MSG("Invalid IP address in %s", range.c_str());
+      return Socket::Address();
+    }
+  }
+
+  int prefixLen = std::atoi(range.substr(pos + 1).c_str());
+  if (prefixLen < 0 || prefixLen > (int)ipLen * 8) {
+    FAIL_MSG("Invalid prefix length in %s", range.c_str());
+    return Socket::Address();
+  }
+
+  // Keep the network bits, randomise the host bits
+  uint8_t rnd[16];
+  Util::getRandomBytes(rnd, ipLen);
+  for (size_t i = 0; i < ipLen; ++i) {
+    int netBits = prefixLen - (int)i * 8;
+    uint8_t netMask = netBits >= 8 ? 0xFF : (netBits <= 0 ? 0 : (0xFF << (8 - netBits)) & 0xFF);
+    ip[i] = (ip[i] & netMask) | (rnd[i] & ~netMask);
+  }
+
+  uint32_t port;
+  Util::getRandomBytes(&port, 4);
+  port = portMin + (port % (portMax - portMin + 1));
+
+  Socket::Address addr;
+  if (ipLen == 4) {
+    sockaddr_in res;
+    memset(&res, 0, sizeof(res));
+    res.sin_family = AF_INET;
+    memcpy(&res.sin_addr, ip, 4);
+    res.sin_port = htons(port);
+    addr.assign((char *)&res, sizeof(res));
+  } else {
+    sockaddr_in6 res;
+    memset(&res, 0, sizeof(res));
+    res.sin6_family = AF_INET6;
+    memcpy(&res.sin6_addr, ip, 16);
+    res.sin6_port = htons(port);
+    addr.assign((char *)&res, sizeof(res));
+  }
+
+  INSANE_MSG("Generated address: %s", addr.toString().c_str());
+  return addr;
 }
 
 Socket::Buffer::Buffer(){
@@ -1848,6 +1947,7 @@ Socket::Server::Server(){
 /// Create a new Server from existing socket.
 Socket::Server::Server(int fromSock){
   sock = fromSock;
+  if (sock >= 0) { bindAddr = getSocketName(sock); }
 }
 
 /// Create a new TCP Server. The socket is immediately bound and set to listen.
@@ -2511,6 +2611,11 @@ void Socket::UDPConnection::close(){
   }
 }
 
+/// Set the UDP socket to -1 so that close does not close the socket
+void Socket::UDPConnection::drop() {
+  sock = -1;
+}
+
 /// Closes the UDP socket, cleans up any memory allocated by the socket.
 Socket::UDPConnection::~UDPConnection(){
   close();
@@ -2568,9 +2673,78 @@ void Socket::UDPConnection::allocateDestination(bool setPktInfo) {
 /// Either may be zero pointer or zero length, which will simply not change it from the current address (if any).
 /// Guarantees both addresses are allocated, will be initialized to all zeroes if not allocated yet.
 void Socket::UDPConnection::setAddresses(void * dest, size_t destLen, void * loc, size_t locLen){
-  allocateDestination();
+  allocateDestination(false);
   if (dest && destLen){destAddr.assign(dest, destLen);}
-  if (loc && locLen){recvAddr.assign(loc, locLen);}
+  if (loc && locLen) { recvAddr.assign(loc, locLen); }
+
+  // If the local address changed, we may have to guess the recvInterface as well
+  if (loc && locLen) {
+    // Loopback or own-address destinations: let the OS pick the interface
+    if (destAddr.isLoopback() || destAddr.host() == recvAddr.host()) {
+      recvInterface = 0;
+      return;
+    }
+
+#ifdef __CYGWIN__
+    // Calling getifaddrs() is slow on Windows, so cache lookups for a few seconds
+    static std::map<std::string, std::pair<int, uint64_t>> ifCache;
+    const std::string ifKey = recvAddr.host();
+    const uint64_t now = Util::bootMS();
+    auto cached = ifCache.find(ifKey);
+    if (cached != ifCache.end() && now - cached->second.second < 5000) {
+      recvInterface = cached->second.first;
+      return;
+    }
+    if (ifCache.size() > 256) { ifCache.clear(); }
+#endif
+
+    bool found = false;
+    struct ifaddrs *ifaddr;
+    if (getifaddrs(&ifaddr)) { return; }
+    std::string recvBin = recvAddr.binForm();
+
+    // First we try and find the interface which matches the exact location address
+    for (struct ifaddrs *ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
+      if (ifa->ifa_addr == NULL) continue;
+      if (ifa->ifa_addr->sa_family != AF_INET && ifa->ifa_addr->sa_family != AF_INET6) continue;
+      if (recvBin == Socket::Address(ifa->ifa_addr).binForm()) {
+        recvInterface = if_nametoindex(ifa->ifa_name);
+        found = true;
+        break;
+      }
+    }
+
+    // Otherwise we will try and find the first interface with an address on the same subnet
+    if (!found) {
+      for (struct ifaddrs *ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
+        if (ifa->ifa_addr == NULL || ifa->ifa_netmask == NULL) continue;
+        if (ifa->ifa_addr->sa_family != AF_INET && ifa->ifa_addr->sa_family != AF_INET6) continue;
+        if (ifa->ifa_netmask->sa_family != ifa->ifa_addr->sa_family) continue;
+        uint8_t checkBits = 0;
+        if (ifa->ifa_addr->sa_family == AF_INET) {
+          checkBits = 96 + std::bitset<32>(*(uint32_t *)Socket::Address(ifa->ifa_netmask).ipPtr()).count();
+        }
+        if (ifa->ifa_addr->sa_family == AF_INET6) {
+          Socket::Address mask(ifa->ifa_netmask);
+          uint32_t *ptr = (uint32_t *)Socket::Address(ifa->ifa_netmask).ipPtr();
+          checkBits = std::bitset<32>(ptr[0]).count() + std::bitset<32>(ptr[1]).count() +
+            std::bitset<32>(ptr[2]).count() + std::bitset<32>(ptr[3]).count();
+        }
+        if (matchIPv6Addr(recvBin, Socket::Address(ifa->ifa_addr).binForm(), checkBits)) {
+          recvInterface = if_nametoindex(ifa->ifa_name);
+          found = true;
+          break;
+        }
+      }
+    }
+    freeifaddrs(ifaddr);
+
+    // No match: don't reuse a stale interface index
+    if (!found) { recvInterface = 0; }
+#ifdef __CYGWIN__
+    ifCache[ifKey] = {recvInterface, now};
+#endif
+  }
 }
 
 /// Stores the properties of the receiving end of this UDP socket.
@@ -2697,7 +2871,7 @@ void Socket::UDPConnection::SendNow(const char *sdata, size_t len, sockaddr * dA
   if (hasReceiveData && recvAddr.size()) {
     char msg_control[0x100];
 
-#if defined(_WIN32) // || defined(__CYGWIN__)
+#if defined(_WIN32) && !defined(__CYGWIN__)
     WSABUF wsa_iovec, wsa_control;
     wsa_iovec.len = len;
     wsa_iovec.buf = (void *)sdata;
@@ -2726,13 +2900,20 @@ void Socket::UDPConnection::SendNow(const char *sdata, size_t len, sockaddr * dA
 
     int cmsg_space = 0;
     CMSGHDR *cmsg = CMSG_FIRSTHDR(&mHdr);
-    if (family == AF_INET){
+    bool v4PktInfo = family == AF_INET;
+#if defined(_WIN32) || defined(__CYGWIN__)
+    // Winsock needs IPv4 pktinfo when a dual-stack socket sends to an IPv4-mapped address
+    bool v4Mapped = family == AF_INET6 && dAddr->sa_family == AF_INET6 && recvAddr.is4in6() &&
+      IN6_IS_ADDR_V4MAPPED(&((sockaddr_in6 *)dAddr)->sin6_addr);
+    if (v4Mapped) { v4PktInfo = true; }
+#endif
+    if (v4PktInfo) {
       cmsg->cmsg_level = IPPROTO_IP;
       cmsg->cmsg_type = IP_PKTINFO;
 
       struct in_pktinfo in_pktinfo;
 #if defined(_WIN32) || defined(__CYGWIN__)
-      memcpy(&(in_pktinfo.ipi_addr), recvAddr.ipPtr(), sizeof(in_pktinfo.ipi_addr));
+      memcpy(&(in_pktinfo.ipi_addr), recvAddr.ipPtr() + (v4Mapped ? 12 : 0), sizeof(in_pktinfo.ipi_addr));
 #else
       memcpy(&(in_pktinfo.ipi_spec_dst), recvAddr.ipPtr(), sizeof(in_pktinfo.ipi_spec_dst));
 #endif
@@ -2740,7 +2921,7 @@ void Socket::UDPConnection::SendNow(const char *sdata, size_t len, sockaddr * dA
       cmsg->cmsg_len = CMSG_LEN(sizeof(in_pktinfo));
       *(struct in_pktinfo*)CMSG_DATA(cmsg) = in_pktinfo;
       cmsg_space += CMSG_SPACE(sizeof(in_pktinfo));
-    }else if (family == AF_INET6){
+    } else if (family == AF_INET6) {
       cmsg->cmsg_level = IPPROTO_IPV6;
       cmsg->cmsg_type = IPV6_PKTINFO;
 
@@ -2752,7 +2933,7 @@ void Socket::UDPConnection::SendNow(const char *sdata, size_t len, sockaddr * dA
       cmsg_space += CMSG_SPACE(sizeof(in6_pktinfo));
     }
 
-#if defined(_WIN32) // || defined(__CYGWIN__)
+#if defined(_WIN32) && !defined(__CYGWIN__)
     wsa_control.len = c_msg_space;
     int nBytes = 0;
     int res = WSASendMsg(sock, &wsa_msg, 0, &nBytes, NULL, NULL);
@@ -2954,14 +3135,21 @@ repeatAddressFinding:
         }
       }else{
         //"normal" IPv6 address - prefix ff00::/8
-        multicast = (((char *)&(addr6->sin6_addr))[0] == 0xFF);
+        multicast = (((uint8_t *)&(addr6->sin6_addr))[0] == 0xFF);
       }
     }else{
       sockaddr_in *addr4 = (sockaddr_in *)(rp->ai_addr);
       // multicast has a "1110" bit prefix
       multicast = (((char *)&(addr4->sin_addr))[0] & 0xF0) == 0xE0;
 #ifdef __CYGWIN__
-      if (multicast){((sockaddr_in *)rp->ai_addr)->sin_addr.s_addr = htonl(INADDR_ANY);}
+      // winsock cannot bind multicast; use loopback interface if we can, otherwise default to any
+      if (multicast) {
+        in_addr bindIp;
+        if (inet_pton(AF_INET, multicastInterfaces.c_str(), &bindIp) != 1 || (ntohl(bindIp.s_addr) >> 24) != 127) {
+          bindIp.s_addr = htonl(INADDR_ANY);
+        }
+        addr4->sin_addr = bindIp;
+      }
 #endif
     }
     if (multicast){

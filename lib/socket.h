@@ -59,7 +59,10 @@ namespace Socket{
       std::string toString() const;
       sa_family_t family() const;
       bool is4in6() const;
+      bool isWildcard() const;
+      bool isLoopback() const;
       uint16_t port() const;
+      void setPort(uint16_t);
       std::string host() const;
       operator bool() const;
       const uint8_t *const ipPtr() const;
@@ -95,6 +98,8 @@ namespace Socket{
   bool checkTrueSocket(int sock);
   Socket::Address getSocketName(int fd);
   Socket::Address getPeerName(int fd);
+
+  Socket::Address getRandomIP(const std::string & range, const uint32_t portMin = 1025, const uint32_t portMax = 65535);
 
   /// A buffer made out of std::string objects that can be efficiently read from and written to.
   class Buffer{
@@ -316,6 +321,7 @@ namespace Socket{
     bool wasEncrypted;
     bool autoSwitch{true};
     void close();
+    void drop();
     int getSock();
     void swapSocket(UDPConnection & other);
     uint16_t bind(int port, std::string iface = "", const std::string &multicastAddress = "");

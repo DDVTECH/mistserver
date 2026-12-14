@@ -609,9 +609,9 @@ namespace Socket{
     return performanceMonitor.msRTT;
   }
 
-  /// Returns negotiated latency.
+  /// Returns negotiated latency for the direction media flows in on this connection.
   uint16_t SRTConnection::Latency() {
-    return performanceMonitor.msSndTsbPdDelay;
+    return direction == "output" ? performanceMonitor.msSndTsbPdDelay : performanceMonitor.msRcvTsbPdDelay;
   }
 
   void SRTConnection::initializeEmpty(){

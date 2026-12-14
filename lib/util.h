@@ -3,6 +3,7 @@
 
 #include <deque>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <stdint.h>
 #include <stdlib.h>
@@ -104,22 +105,31 @@ namespace Util{
   void logConverter(int inErr, int inOut, int out, const char *progName, pid_t pid);
 
   /// Holds type, size and offset for RelAccX class internal data fields.
-  class RelAccXFieldData{
-  public:
-    uint8_t type;
-    uint32_t size;
-    uint32_t offset;
-    RelAccXFieldData(){
-      type = 0;
-      size = 0;
-      offset = 0;
-    }
-    RelAccXFieldData(uint8_t t, uint32_t s, uint32_t o){
-      type = t;
-      size = s;
-      offset = o;
-    }
-    operator bool() const { return type && size; }
+  class RelAccXFieldData {
+    public:
+      uint8_t type{0};
+      uint32_t size{0};
+      uint32_t offset{0};
+      RelAccXFieldData() {}
+      RelAccXFieldData(uint8_t t, uint32_t s, uint32_t o) {
+        type = t;
+        size = s;
+        offset = o;
+      }
+      operator bool() const { return type && size; }
+  };
+
+  class RelAccXFieldDesc {
+    public:
+      std::string name;
+      uint8_t type{0};
+      uint32_t size{0};
+      RelAccXFieldDesc() {}
+      RelAccXFieldDesc(const std::string & n, uint8_t t, uint32_t s = 0) {
+        name = n;
+        type = t;
+        size = s;
+      }
   };
 
 #define RAX_NESTED 0x01
@@ -206,8 +216,12 @@ namespace Util{
 
     std::string toPrettyString(size_t indent = 0) const;
     std::string toCompactString(size_t indent = 0) const;
+
+    static void calcSizes(std::initializer_list<RelAccXFieldDesc> fields, size_t & headerSize, size_t & recordSize);
+
     // Read-write functions:
     void addField(const std::string &name, uint8_t fType, uint32_t fLen = 0);
+    void addFields(std::initializer_list<RelAccXFieldDesc> fields);
     void setRCount(uint32_t count);
     void setStartPos(uint32_t n);
     void setDeleted(uint64_t n);

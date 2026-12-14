@@ -1284,6 +1284,31 @@ namespace Util{
     return 0;
   }
 
+  /// By reference returns the calculated header and record sizes for the given field list.
+  void RelAccX::calcSizes(std::initializer_list<RelAccXFieldDesc> fields, size_t & headerSize, size_t & recordSize) {
+    headerSize = RAX_REQDFIELDS_LEN;
+    for (const auto & F : fields) {
+      if (!F.name.size() || F.name.size() > 31) { continue; }
+      uint32_t fLen = F.size;
+      if (!fLen) {
+        fLen = getDefaultSize(F.type);
+        if (!fLen) { continue; }
+      }
+
+      uint8_t typeLen = 1;
+      // Check if fLen is a non-default value
+      if (getDefaultSize(F.type) != fLen) {
+        // Calculate the smallest size integer we can fit this in
+        typeLen = 5; // 32 bit
+        if (fLen < 0x10000) { typeLen = 3; } // 16 bit
+        if (fLen < 0x100) { typeLen = 2; } // 8 bit
+      }
+
+      headerSize += 1 + F.name.size() + typeLen;
+      recordSize += fLen;
+    }
+  }
+
   /// Adds a new field to the internal list of fields.
   /// Can only be called if not ready, exit or reload.
   /// Changes the offset and record size to match.
@@ -1336,6 +1361,10 @@ namespace Util{
     // Calculate new offset and record size
     *hdrOffset += 1 + name.size() + typeLen;
     *hdrRecordSize += fLen;
+  }
+
+  void RelAccX::addFields(std::initializer_list<RelAccXFieldDesc> fields) {
+    for (const auto & F : fields) { addField(F.name, F.type, F.size); }
   }
 
   /// Sets the record counter to the given value.

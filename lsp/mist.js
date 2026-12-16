@@ -12462,7 +12462,9 @@ context_menu: function(){
               }
             },function(){
               if (image && stream) {
-                $(this).attr("src",image);
+                let url = new URL(image);
+                url.searchParams.set("t",Math.ceil(new Date().getTime() / 5000)); //no caching, unless within 5 sec
+                $(this).attr("src",url);
               }
             });
 
@@ -13152,11 +13154,13 @@ context_menu: function(){
             if (("ainfo" in d) && d.ainfo && Object.keys(d.ainfo).length) {
               $t = $("<table>");
               var capa = false;
-              if (d.process in mist.data.capabilities.processes){
-                capa = mist.data.capabilities.processes[d.process];
-              }
-              if (d.process+".exe" in mist.data.capabilities.processes){
-                capa = mist.data.capabilities.processes[d.process+".exe"];
+              if (mist.data.capabilities) {
+                if (d.process in mist.data.capabilities.processes){
+                  capa = mist.data.capabilities.processes[d.process];
+                }
+                if (d.process+".exe" in mist.data.capabilities.processes){
+                  capa = mist.data.capabilities.processes[d.process+".exe"];
+                }
               }
               for (var i in d.ainfo) {
                 var legend = false;

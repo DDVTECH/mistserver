@@ -62,10 +62,11 @@ namespace Mist {
 
     if (args.count("file") && !args["file"].size()) {
       args["file"] = H.url.substr(slash + 1);
-      H.url = "/" + target.path + HTTP::argStr(args, true);
+      H.url = "/" + target.path;
+      for (const auto & A : args) { H.SetVar(A.first, A.second); }
     } else {
       H.url = "/" + target.link(H.url.substr(slash + 1)).path;
-      if (args.size()) { H.url += HTTP::argStr(args, true); }
+      for (const auto & A : args) { H.SetVar(A.first, A.second); }
     }
 
     myConn.open(target.host, target.getPort(), false, target.protocol == "https");

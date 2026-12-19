@@ -4,6 +4,7 @@
 #include "encode.h"
 #include "ev.h"
 #include "timing.h"
+#include <memory>
 
 static const std::string emptyString;
 
@@ -624,10 +625,13 @@ namespace HTTP{
       H.sendRequest(conn);
       H.Clean();
       conn.setChunkedMode(true);
-      Event::Loop ev;
-      ev.addSocket(1, conn);
-      ev.addSendSocket(conn);
-      conn.onClose([&](int fd) { ev.remove(fd); });
+      auto ev = std::make_shared<Event::Loop>();
+      ev->addSocket(1, conn);
+      ev->addSendSocket(conn);
+      std::weak_ptr<Event::Loop> evRef = ev;
+      conn.onClose([evRef](int fd) {
+        if (auto ev = evRef.lock()) { ev->remove(fd); }
+      });
       uint64_t now = Util::bootMS();
       uint64_t deadLine = now + 5000;
       while (true) {
@@ -666,7 +670,7 @@ namespace HTTP{
           conn.close();
           return false;
         }
-        ev.await(std::min(deadLine - now, (uint64_t)1000));
+        ev->await(std::min(deadLine - now, (uint64_t)1000));
       }
     }
     return false;

@@ -1820,8 +1820,8 @@ namespace Mist{
           uint64_t unixMs = M.packetTimeToUnixMs(currentStartTime, systemBoot);
           reinitPlaylist(playlistBuffer, targetAge, maxEntries, segmentCount, segmentsRemoved, unixMs, targetDuration, playlistLocation);
         }
-        // Do not open the playlist just yet if this is a non-live source
-        if (M.getLive()){
+        // Do not open the playlist just yet if this is a non-live source or has no segments yet
+        if (M.getLive() && segmentCount) {
           Util::externalWriter(playlistLocationString, plsConn);
           // Write initial contents to the playlist file
           if (!plsConn){
@@ -2022,13 +2022,6 @@ namespace Mist{
 
             // Write the segment to the playlist if applicable
             if (targetParams.count("m3u8")){
-              // We require an active connection to the playlist
-              // except for VOD, where we connect and write at the end of segmenting
-              if (!plsConn && M.getLive()){
-                FAIL_MSG("Lost connection to playlist file `%s` during segmenting", playlistLocationString.c_str());
-                Util::logExitReason("Lost connection to playlist file `%s` during segmenting", playlistLocationString.c_str());
-                break;
-              }
               std::string segment = HTTP::localURIResolver().link(currentTarget).getLinkFrom(playlistLocation);
               {
                 uint64_t unixMs = M.packetTimeToUnixMs(currentStartTime, systemBoot);
@@ -2076,9 +2069,9 @@ namespace Mist{
                 reinitPlaylist(playlistBuffer, targetAge, maxEntries, segmentCount, segmentsRemoved, unixMs, targetDuration, playlistLocation);
               }
               // Do not write to the playlist intermediately if we are outputting a VOD playlist
-              if (M.getLive()){
+              if (M.getLive() && segmentCount) {
                 // Clear the buffer if we will only be appending lines instead of overwriting the entire playlist file
-                if (!maxEntries && !targetAge) {
+                if (!maxEntries && !targetAge && plsConn) {
                   plsConn.SendNow(playlistBuffer);
                   playlistBuffer = "";
                 // Else re-open the file to force an overwrite

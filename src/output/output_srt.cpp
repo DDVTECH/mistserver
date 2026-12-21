@@ -69,16 +69,17 @@ namespace Mist{
     std::stringstream tmp;
     if (!webVTT){tmp << lastNum++ << std::endl;}
 
+    // SubRip separates the milliseconds with a comma, WebVTT with a period
+    char msSep = webVTT ? '.' : ',';
     char tmpBuf[50];
-    size_t tmpLen =
-        sprintf(tmpBuf, "%.2" PRIu64 ":%.2" PRIu64 ":%.2" PRIu64 ".%.3" PRIu64, (thisTime / 3600000),
-                ((thisTime % 3600000) / 60000), (((thisTime % 3600000) % 60000) / 1000), thisTime % 1000);
+    size_t tmpLen = sprintf(tmpBuf, "%.2" PRIu64 ":%.2" PRIu64 ":%.2" PRIu64 "%c%.3" PRIu64, thisTime / 3600000,
+                            (thisTime % 3600000) / 60000, ((thisTime % 3600000) % 60000) / 1000, msSep, thisTime % 1000);
     tmp.write(tmpBuf, tmpLen);
     tmp << " --> ";
     uint64_t time = thisTime + thisPacket.getInt("duration");
     if (time == thisTime){time += len * 75 + 800;}
-    tmpLen = sprintf(tmpBuf, "%.2" PRIu64 ":%.2" PRIu64 ":%.2" PRIu64 ".%.3" PRIu64, (time / 3600000),
-                     ((time % 3600000) / 60000), (((time % 3600000) % 60000) / 1000), time % 1000);
+    tmpLen = sprintf(tmpBuf, "%.2" PRIu64 ":%.2" PRIu64 ":%.2" PRIu64 "%c%.3" PRIu64, time / 3600000,
+                     (time % 3600000) / 60000, ((time % 3600000) % 60000) / 1000, msSep, time % 1000);
     tmp.write(tmpBuf, tmpLen);
     tmp << std::endl;
     myConn.SendNow(tmp.str());
@@ -98,7 +99,7 @@ namespace Mist{
     }
     if (webVTT){myConn.SendNow("WEBVTT\n\n");}
     sentHeader = true;
-    lastNum = 0;
+    lastNum = 1;
   }
 
   void OutSRT::onHTTP(){

@@ -121,8 +121,9 @@ namespace Mist{
           int to_min = 0;
           int to_sec = 0;
           int to_ms = 0;
-          sscanf(line.c_str(), "%d:%d:%d,%d --> %d:%d:%d,%d", &from_hour, &from_min, &from_sec,
-                 &from_ms, &to_hour, &to_min, &to_sec, &to_ms);
+          // SubRip uses a comma before the milliseconds, WebVTT a period: accept both
+          sscanf(line.c_str(), "%d:%d:%d%*[.,]%d --> %d:%d:%d%*[.,]%d", &from_hour, &from_min, &from_sec, &from_ms,
+                 &to_hour, &to_min, &to_sec, &to_ms);
           timestamp = (from_hour * 60 * 60 * 1000) + (from_min * 60 * 1000) + (from_sec * 1000) + from_ms;
           duration = ((to_hour * 60 * 60 * 1000) + (to_min * 60 * 1000) + (to_sec * 1000) + to_ms) - timestamp;
         }else{
@@ -131,6 +132,22 @@ namespace Mist{
           data.append(line);
         }
       }
+    }
+    // Reached EOF without a trailing blank line, emit final subtitle that is pending in data
+    if (data.size() && lineNr > 2) {
+      static JSON::Value thisPack;
+      thisPack.null();
+      thisPack["trackid"] = 0;
+      thisPack["bpos"] = beforePos;
+      thisPack["data"] = data;
+      thisPack["index"] = index;
+      thisPack["time"] = timestamp;
+      thisPack["duration"] = duration;
+      std::string tmpStr = thisPack.toNetPacked();
+      thisPacket.reInit(tmpStr.data(), tmpStr.size());
+      thisIdx = 0;
+      thisTime = thisPacket.getTime();
+      return;
     }
     thisPacket.null();
   }

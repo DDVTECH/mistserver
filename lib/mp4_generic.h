@@ -750,7 +750,7 @@ namespace MP4{
     void setPreDefined(uint16_t newPreDefined);
     uint16_t getPreDefined();
     void setSampleRate(uint32_t newSampleRate);
-    uint16_t toAACInit();
+    std::string toAACInit();
     uint32_t getSampleRate();
     size_t getBoxOffset() const;
     void setCodecBox(Box &newBox);

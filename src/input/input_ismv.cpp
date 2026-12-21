@@ -172,11 +172,8 @@ namespace Mist{
       for (size_t i = 0; i < stsd.getEntryCount(); ++i){
         if (stsd.getEntry(i).isType("mp4a") || stsd.getEntry(i).isType("enca")){
           MP4::MP4A mp4aBox = (MP4::MP4A &)stsd.getEntry(i);
-          std::string tmpStr;
-          tmpStr += (char)((mp4aBox.toAACInit() & 0xFF00) >> 8);
-          tmpStr += (char)(mp4aBox.toAACInit() & 0x00FF);
           meta.setCodec(tNumber, "AAC");
-          meta.setInit(tNumber, tmpStr);
+          meta.setInit(tNumber, mp4aBox.toAACInit());
           meta.setChannels(tNumber, mp4aBox.getChannelCount());
           meta.setSize(tNumber, mp4aBox.getSampleSize());
           meta.setRate(tNumber, mp4aBox.getSampleRate());

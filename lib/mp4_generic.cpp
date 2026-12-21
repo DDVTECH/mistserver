@@ -1,7 +1,9 @@
+#include "mp4_generic.h"
+
+#include "bitstream.h"
 #include "defines.h"
 #include "h264.h"
 #include "h265.h"
-#include "mp4_generic.h"
 
 namespace MP4{
   MFHD::MFHD(uint32_t sequenceNumber){
@@ -1308,12 +1310,21 @@ namespace MP4{
       // And ensure we set the last byte (channel map) to zero
       setInt8(0, 10);
     }
+    // Read as little-endian and write it back as big-endian
+    setInt16(Bit::btohs_le(data + payloadOffset + 2), 2);
+    setInt16(Bit::btohs_le(data + payloadOffset + 8), 8);
     setInt32(48000, 4); // Override sample rate in case it is corrupt
   }
 
   std::string DOPS::toInit() const {
     std::string r("OpusHead\001", 9);
     r.append(data + payloadOffset + 1, payloadSize() - 1);
+    // Read as big-endian and write it back as little-endian
+    if (r.size() >= 19) {
+      Bit::htobs_le(&r[10], Bit::btohs(r.data() + 10));
+      Bit::htobl_le(&r[12], Bit::btohl(r.data() + 12));
+      Bit::htobs_le(&r[16], Bit::btohs(r.data() + 16));
+    }
     return r;
   }
 
@@ -3071,12 +3082,27 @@ namespace MP4{
     setSampleRate(44100);
   }
 
-  uint16_t AudioSampleEntry::toAACInit(){
-    uint16_t result = 0;
-    result |= (2 & 0x1F) << 11;
-    result |= (getSampleRate() & 0x0F) << 7;
-    result |= (getChannelCount() & 0x0F) << 3;
-    return result;
+  std::string AudioSampleEntry::toAACInit() {
+    static const uint32_t rates[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000,
+                                     22050, 16000, 12000, 11025, 8000,  7350};
+    const uint32_t rate = getSampleRate();
+    size_t rateIndex = 0;
+    while (rateIndex < 13 && rates[rateIndex] != rate) { ++rateIndex; }
+
+    Utils::bitWriter bw;
+    bw.append(2, 5); // AAC-LC
+
+    if (rateIndex < 13) {
+      // Rate defined by its index
+      bw.append(rateIndex, 4);
+    } else {
+      // Rate defined by the next 24 bits
+      bw.append(15, 4);
+      bw.append(rate, 24);
+    }
+    bw.append(getChannelCount() & 0x0F, 4);
+    bw.append(0, 3);
+    return bw.str();
   }
 
   uint16_t AudioSampleEntry::getVersion() const{return getInt16(8);}

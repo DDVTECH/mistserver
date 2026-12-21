@@ -364,7 +364,15 @@ namespace Mist {
     timeStampOffset = 0;
   }
 
+  /// Sends the partial packet group, then waits for acks since closing the socket drops unacked data.
   bool OutTSSRT::onFinish(){
+    if (srtConn && *srtConn) {
+      if (packetBuffer.size()) {
+        srtConn->SendNow(packetBuffer, packetBuffer.size());
+        packetBuffer.truncate(0);
+      }
+      srtConn->flush(5000);
+    }
     config->is_active = false;
     return false;
   }

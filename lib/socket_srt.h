@@ -63,6 +63,7 @@ namespace Socket{
 
     void SendNow(const std::string &data);
     void SendNow(const char *data, size_t len);
+    bool flush(uint64_t maxWaitMs); ///< Waits up to maxWaitMs until the receiver has everything
 
     SRTSOCKET getSocket(){return sock;}
 

@@ -87,6 +87,8 @@ namespace Mist{
     streamName = config->getString("streamname");
     Util::setStreamName(streamName);
     pushOut = false;
+    sender_ctx = 0;
+    recoveryMs = RIST_DEFAULT_RECOVERY_LENGTH_MAX;
     // Push output configuration
     if (config->getString("target").size()){
       std::string ristURL = config->getString("target").c_str();
@@ -142,6 +144,7 @@ namespace Mist{
         return;
       }
       strcpy(peer_config_link->cname, streamName.c_str());
+      recoveryMs = peer_config_link->recovery_length_max;
       INFO_MSG("Set up RIST target address for %s", target.getUrl().c_str());
       if (rist_peer_create(sender_ctx, &peer, peer_config_link) == -1){
         onFail("Could not create peer");
@@ -326,25 +329,37 @@ namespace Mist{
   // Buffers TS packets and sends after 7 are buffered.
   void OutTSRIST::sendTS(const char *tsData, size_t len){
     packetBuffer.append(tsData, len);
-    if (packetBuffer.size() >= 1316){//7 whole TS packets
-      struct rist_data_block data_blk;
-      data_blk.virt_src_port = 0;
-      data_blk.virt_dst_port = 1968;
-      data_blk.flags = 0;
-      data_blk.flow_id = 0;
-      data_blk.payload =  packetBuffer;
-      data_blk.payload_len = packetBuffer.size();
-      data_blk.peer = 0;
-      data_blk.ref = 0;
-      data_blk.seq = 0;
-      data_blk.ts_ntp = 0;
-      if (rist_sender_data_write(sender_ctx, &data_blk) == -1) {
-        Util::logExitReason(ER_FORMAT_SPECIFIC, "RIST send errror");
-        config->is_active = false;
-      }
-      upBytes += packetBuffer.size();
-      packetBuffer.assign(0,0);
+    if (packetBuffer.size() >= 1316) { sendBuffer(); } // 7 whole TS packets
+  }
+
+  void OutTSRIST::sendBuffer() {
+    struct rist_data_block data_blk;
+    data_blk.virt_src_port = 0;
+    data_blk.virt_dst_port = 1968;
+    data_blk.flags = 0;
+    data_blk.flow_id = 0;
+    data_blk.payload = packetBuffer;
+    data_blk.payload_len = packetBuffer.size();
+    data_blk.peer = 0;
+    data_blk.ref = 0;
+    data_blk.seq = 0;
+    data_blk.ts_ntp = 0;
+    if (rist_sender_data_write(sender_ctx, &data_blk) == -1) {
+      Util::logExitReason(ER_FORMAT_SPECIFIC, "RIST send errror");
+      config->is_active = false;
     }
+    upBytes += packetBuffer.size();
+    packetBuffer.assign(0, 0);
+  }
+
+  /// Flushes the partial packet group, then waits one recovery window so libRIST can still retransmit.
+  bool OutTSRIST::onFinish() {
+    if (pushOut && sender_ctx) {
+      if (packetBuffer.size()) { sendBuffer(); }
+      Util::sleep(recoveryMs);
+    }
+    config->is_active = false;
+    return false;
   }
 
   void OutTSRIST::requestHandler(bool readable){

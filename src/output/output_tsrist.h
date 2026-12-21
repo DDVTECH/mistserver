@@ -13,6 +13,7 @@ namespace Mist{
 
     static void init(Util::Config *cfg, JSON::Value & capa);
     void sendTS(const char *tsData, size_t len = 188);
+    bool onFinish();
     bool isReadyForPlay(){return true;}
     virtual void requestHandler(bool readable);
     static void listener(Util::Config &conf, int (*callback)(Socket::Connection &S));
@@ -22,9 +23,6 @@ namespace Mist{
   protected:
     virtual void connStats(uint64_t now, Comms::Connections &statComm);
     inline virtual bool keepGoing() { return config->is_active; }
-    //virtual std::string getConnectedHost(){
-    //  return srtConn.remotehost;
-    //}
 
   private:
     HTTP::URL target;
@@ -33,13 +31,14 @@ namespace Mist{
     uint64_t connTime;
     bool pushOut;
     Util::ResizeablePointer packetBuffer;
+    void sendBuffer();
     TS::Stream tsIn;
     TS::Assembler assembler;
     
     //RIST specific vars
     struct rist_ctx *sender_ctx;
     struct rist_peer *peer;
-
+    uint32_t recoveryMs;
   };
 }// namespace Mist
 

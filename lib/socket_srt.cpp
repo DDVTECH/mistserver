@@ -543,6 +543,28 @@ namespace Socket{
 
   void SRTConnection::SendNow(const std::string &data){SendNow(data.data(), data.size());}
 
+  bool SRTConnection::flush(uint64_t maxWaitMs) {
+    uint64_t deadline = Util::bootMS() + maxWaitMs;
+    while (connected()) {
+      size_t blocks = 0, bytes = 0;
+      if (srt_getsndbuffer(sock, &blocks, &bytes) == SRT_ERROR) { return false; }
+      if (!blocks) {
+        int peerLatency = 0;
+        int optLen = sizeof(peerLatency);
+        if (srt_getsockflag(sock, SRTO_PEERLATENCY, &peerLatency, &optLen) == SRT_ERROR) { peerLatency = 120; }
+        uint64_t releaseAt = std::min(Util::bootMS() + peerLatency + 50, deadline);
+        while (connected() && Util::bootMS() < releaseAt) { Util::sleep(10); }
+        return true;
+      }
+      if (Util::bootMS() > deadline) {
+        WARN_MSG("Closing SRT socket with %zu bytes still unacknowledged", bytes);
+        return false;
+      }
+      Util::sleep(10);
+    }
+    return false;
+  }
+
   void SRTConnection::SendNow(const char *data, size_t len){
     srt_clearlasterror();
     int res = srt_sendmsg2(sock, data, len, NULL);

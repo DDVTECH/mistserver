@@ -27,6 +27,7 @@ namespace CMAF{
     }
     size_t payloadSize = 0;
     for (size_t i = firstPart; i < endPart; i++){payloadSize += parts.getSize(i);}
+    if (M.getCodec(track) == "subtitle") { payloadSize += (endPart - firstPart) * 2; }
     return payloadSize;
   }
 
@@ -264,6 +265,7 @@ namespace CMAF{
 
     size_t firstPart = M.getPartIndex(startTime, track);
     size_t endPart = M.getPartIndex(endTime, track);
+    const size_t sampleHeader = M.getCodec(track) == "subtitle" ? 2 : 0;
     std::stringstream header;
     MP4::MOOF moofBox;
     MP4::MFHD mfhdBox(segmentNum);
@@ -287,7 +289,7 @@ namespace CMAF{
       trunOrder.insert(temp);
       temp.time += parts.getDuration(p);
       temp.partIndex++;
-      temp.bytePos += parts.getSize(p);
+      temp.bytePos += parts.getSize(p) + sampleHeader;
     }
 
     MEDIUM_MSG("CMAF header track=%zu start=%" PRIu64 " mediaStart=%" PRIu64 " end=%" PRIu64
@@ -334,7 +336,7 @@ namespace CMAF{
     if (trunOrder.size()) {
       for (std::set<sortPart>::iterator it = trunOrder.begin(); it != trunOrder.end(); it++){
         MP4::trunSampleInformation sampleInfo;
-        sampleInfo.sampleSize = parts.getSize(it->partIndex);
+        sampleInfo.sampleSize = parts.getSize(it->partIndex) + sampleHeader;
         sampleInfo.sampleDuration = parts.getDuration(it->partIndex);
         sampleInfo.sampleOffset = parts.getOffset(it->partIndex);
         trunBox.setSampleInformation(sampleInfo, trunOffset++);
@@ -361,6 +363,7 @@ namespace CMAF{
 
     std::map<size_t, size_t> firstParts;
     std::map<size_t, size_t> endParts;
+    std::set<size_t> subtitleTracks;
     // VOD playlist times are relative to the track that defines the segment grid.
     const uint64_t timeOffset = M.getVod() ? M.getFirstms(timingTrack) : 0;
     size_t totalTruns = 0;
@@ -374,6 +377,7 @@ namespace CMAF{
       if (firstPart >= endPart) { continue; }
       firstParts[it.first] = firstPart;
       endParts[it.first] = endPart;
+      if (M.getCodec(it.first) == "subtitle") { subtitleTracks.insert(it.first); }
       totalTruns += endPart - firstPart;
       ++totalTracks;
     }
@@ -422,7 +426,7 @@ namespace CMAF{
       while (sort.size()) {
         Util::sortedPageInfo part = *sort.begin();
         DTSC::Parts parts(M.parts(part.tid));
-        const uint32_t partSize = parts.getSize(part.partIndex);
+        const uint32_t partSize = parts.getSize(part.partIndex) + (subtitleTracks.count(part.tid) ? 2 : 0);
 
         if (trackId == part.tid) {
           MP4::TRUN trunBox;

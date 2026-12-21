@@ -523,6 +523,11 @@ namespace MP4{
           if (byteLen){
             *byteLen = si.sampleSize;
           }
+          // For subtitle tracks we try to strip the 2-byte header
+          if (byteOffset && byteLen && *byteLen >= 2 && sType == "tx3g") {
+            *byteLen -= 2;
+            *byteOffset += 2;
+          }
           if (timeOffset){
             *timeOffset = (si.sampleOffset * 1000) / timeScale;
           }

@@ -17,6 +17,10 @@ std::set<std::string> supportedAudio;
 std::set<std::string> supportedVideo;
 
 namespace Mist{
+  static bool hasNextPart(const DTSC::Meta & M, const DTSC::Parts & parts, const keyPart & part) {
+    return part.index + 1 < parts.getEndValid() && part.time + parts.getDuration(part.index) <= M.getLastms(part.trackID);
+  }
+
   std::string toUTF16(const std::string &original){
     std::stringstream result;
     result << (char)0xFF << (char)0xFE;
@@ -134,6 +138,7 @@ namespace Mist{
     capa["codecs"][0u][1u].append("MP3");
     capa["codecs"][0u][1u].append("AC3");
     capa["codecs"][0u][1u].append("opus");
+    capa["codecs"][0u][2u].append("+subtitle");
     jsonForEach(capa["codecs"][0u][0u], i){supportedVideo.insert(i->asStringRef());}
     jsonForEach(capa["codecs"][0u][1u], i){supportedAudio.insert(i->asStringRef());}
 
@@ -228,6 +233,7 @@ namespace Mist{
       uint32_t endKey = keys.getIndexForTime(endFragmentTime) + 1;
 
       size_t thisCount = 0;
+      const size_t sampleHeader = M.getCodec(subIt->first) == "subtitle" ? 2 : 0;
 
       for (size_t k = startKey; k < endKey; k++){
         size_t firstPart = keys.getFirstPart(k);
@@ -239,7 +245,7 @@ namespace Mist{
 
         for (size_t p = firstPart; p < endPart; p++){
           if (timeStamp >= startFragmentTime){
-            totalSize += parts.getSize(p);
+            totalSize += parts.getSize(p) + sampleHeader;
             ++totalCount;
             ++thisCount;
           }
@@ -459,6 +465,11 @@ namespace Mist{
       DTSC::Keys keys = M.getKeys(it->first);
       size_t partCount = keys.getTotalPartCount();
       uint64_t tDuration = M.getLastms(it->first) - M.getFirstms(it->first);
+      // Timestamps only reach the start of the last sample, it must be counted too or players may cut it off
+      if (partCount) {
+        const size_t lastKey = keys.getEndValid() - 1;
+        tDuration += parts.getDuration(keys.getFirstPart(lastKey) + keys.getParts(lastKey) - 1);
+      }
       std::string tType = M.getType(it->first);
 
       MP4::TRAK trakBox;
@@ -799,7 +810,7 @@ namespace Mist{
 
         if (M.getType(temp.trackID) == "meta"){dataSize += 2;}
         // add next keyPart to sortSet, if we have not yet reached the end time
-        if (temp.time + parts.getDuration(temp.index) < M.getLastms(temp.trackID)){
+        if (hasNextPart(M, parts, temp)) {
           temp.time += parts.getDuration(temp.index);
           ++temp.index;
           sortSet.insert(temp);
@@ -854,7 +865,7 @@ namespace Mist{
       // otherwise, set currPos to where we are now and continue
       currPos += partSize;
 
-      if (temp.time + parts.getDuration(temp.index) < M.getLastms(temp.trackID)){// only insert when there are parts left
+      if (hasNextPart(M, parts, temp)) {
         temp.time += parts.getDuration(temp.index);
         ++temp.index;
         sortSet.insert(temp);
@@ -1046,6 +1057,7 @@ namespace Mist{
     for (std::set<keyPart>::iterator it = trunOrder.begin(); it != trunOrder.end(); it++){
       DTSC::Parts parts(M.parts(it->trackID));
       uint64_t partSize = parts.getSize(it->index);
+      if (M.getCodec(it->trackID) == "subtitle") { partSize += 2; }
       // We have to make a copy, because altering the element inside the set would invalidate the
       // iterators
       keyPart temp = *it;
@@ -1078,8 +1090,15 @@ namespace Mist{
       unsigned int trafOffset = 0;
       trafBox.setContent(tfhdBox, trafOffset++);
 
+      // Fragment start may not be aligned to start of a track its decode time
+      uint64_t trackStartTime = startFragmentTime;
+      for (auto trun : sortSet) {
+        if (trun.trackID != tid) continue;
+        trackStartTime = trun.time;
+        break;
+      }
       MP4::TFDT tfdtBox;
-      tfdtBox.setBaseMediaDecodeTime(startFragmentTime - timeOffset);
+      tfdtBox.setBaseMediaDecodeTime(trackStartTime - timeOffset);
       trafBox.setContent(tfdtBox, trafOffset++);
 
 
@@ -1088,6 +1107,7 @@ namespace Mist{
           DTSC::Parts parts(M.parts(trunIt->trackID));
           uint64_t partOffset = parts.getOffset(trunIt->index);
           uint64_t partSize = parts.getSize(trunIt->index);
+          if (M.getCodec(trunIt->trackID) == "subtitle") { partSize += 2; }
           uint64_t partDur = parts.getDuration(trunIt->index);
 
           MP4::TRUN trunBox;
@@ -1267,6 +1287,16 @@ namespace Mist{
 
     std::string subtitle;
 
+    // Prepend subtitle text with 2 bytes datalength
+    if (M.getCodec(thisIdx) == "subtitle") {
+      char pre[2];
+      Bit::htobs(pre, len);
+      subtitle.assign(pre, 2);
+      subtitle.append(dataPointer, len);
+      dataPointer = (char *)subtitle.c_str();
+      len += 2;
+    }
+
     if (M.getLive()){
       if (nextHeaderTime == 0xffffffffffffffffull){nextHeaderTime = thisPacket.getTime();}
 
@@ -1347,16 +1377,6 @@ namespace Mist{
       return;
     }
 
-    // prepend subtitle text with 2 bytes datalength
-    if (M.getCodec(firstKeyPart.trackID) == "subtitle"){
-      char pre[2];
-      Bit::htobs(pre, len);
-      subtitle.assign(pre, 2);
-      subtitle.append(dataPointer, len);
-      dataPointer = (char *)subtitle.c_str();
-      len += 2;
-    }
-
     if (isRecording()){
       myConn.SendNow(dataPointer, len);
     }else{
@@ -1378,7 +1398,7 @@ namespace Mist{
       keyPart temp = *sortSet.begin();
       sortSet.erase(sortSet.begin());
       currPos += parts.getSize(temp.index);
-      if (temp.time + parts.getDuration(temp.index) < M.getLastms(temp.trackID)){// only insert when there are parts left
+      if (hasNextPart(M, parts, temp)) {
         temp.time += parts.getDuration(temp.index);
         ++temp.index;
         sortSet.insert(temp);

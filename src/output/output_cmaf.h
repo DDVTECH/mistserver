@@ -100,6 +100,7 @@ namespace Mist{
     void pushNext();
     uint32_t crc;
     HTTP::URL pushUrl;
+    Util::ResizeablePointer subtitleData; ///< Current subtitle packet in tx3g format
     std::map<size_t, CMAFPushTrack> pushTracks;
     void setupTrackObject(size_t idx);
     bool waitForNextKey(uint64_t maxWait = 15000);

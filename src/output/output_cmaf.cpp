@@ -753,6 +753,16 @@ namespace Mist{
   }
 
   void OutCMAF::sendNext(){
+    // tx3g subtitle samples start with a 2-byte length
+    if (M.getCodec(thisIdx) == "subtitle") {
+      char lenBytes[2];
+      Bit::htobs(lenBytes, thisDataLen);
+      subtitleData.truncate(0);
+      subtitleData.append(lenBytes, 2);
+      subtitleData.append(thisData, thisDataLen);
+      thisData = subtitleData;
+      thisDataLen = subtitleData.size();
+    }
     if (isRecording()){
       pushNext();
       return;

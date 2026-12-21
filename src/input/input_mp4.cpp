@@ -54,7 +54,6 @@ namespace Mist{
     capa["codecs"]["video"].append("HEVC");
     capa["codecs"]["video"].append("H264");
     capa["codecs"]["video"].append("H263");
-    capa["codecs"]["video"].append("VP6");
     capa["codecs"]["video"].append("VP8");
     capa["codecs"]["video"].append("VP9");
     capa["codecs"]["video"].append("AV1");
@@ -182,7 +181,7 @@ namespace Mist{
       bps = 0;
       std::set<size_t> tracks = M.getValidTracks();
       if (tracks.size()) {
-        for (std::set<size_t>::iterator it = tracks.begin(); it != tracks.end(); it++) { bps += M.getBps(*it); }
+        for (auto it : tracks) { bps += M.getBps(it); }
         return true;
       }
     }
@@ -228,12 +227,15 @@ namespace Mist{
       std::string boxType = std::string(readBuffer+4, 4);
       uint64_t boxSize = MP4::calcBoxSize(readBuffer);
       if (boxType == "moof"){
+        sawMoof = true;
         while (readBuffer.size() < boxSize && inFile && keepRunning()){inFile.readSome(boxSize-readBuffer.size(), *this);}
         if (readBuffer.size() < boxSize){
           WARN_MSG("Could not read entire MOOF box into memory at %" PRIu64 " bytes, aborting further parsing!", readPos);
           break;
         }
+        // Parts from the moov box, which must come before any moof parts
         if (sawParts && !parsedInitial){
+          parsedInitial = true;
           for (auto & it : trackHeaders) {
             tNumber = M.trackIDToIndex(it.trackId);
             if (tNumber == INVALID_TRACK_ID) { continue; }
@@ -243,12 +245,12 @@ namespace Mist{
               int32_t prtTimeOff = 0;
               bool prtKey = false;
               it.getPart(partNo, &prtBpos, &prtBlen, &prtTime, &prtTimeOff, &prtKey);
+              if (!prtBlen && M.getCodec(tNumber) == "subtitle") { continue; }
               meta.update(prtTime, prtTimeOff, tNumber, prtBlen, moovPos, prtKey && it.trackType != "audio");
               sawParts = true;
             }
             bps += M.getBps(tNumber);
           }
-          parsedInitial = true;
         }
         MP4::Box moofBox(readBuffer, false);
         moofPos = readPos;
@@ -278,6 +280,7 @@ namespace Mist{
             int32_t prtTimeOff = 0;
             bool prtKey = false;
             it.getPart(partNo, &prtBpos, &prtBlen, &prtTime, &prtTimeOff, &prtKey, moofPos);
+            if (!prtBlen && M.getCodec(tNumber) == "subtitle") { continue; }
             // Skip any parts that are outside the file limits
             if (inFile.getSize() != std::string::npos && prtBpos + prtBlen > inFile.getSize()){continue;}
             // Note: we set the byte position to the position of the moof, so we can re-read it later with ease
@@ -315,6 +318,7 @@ namespace Mist{
           int32_t prtTimeOff = 0;
           bool prtKey = false;
           it.getPart(partNo, &prtBpos, &prtBlen, &prtTime, &prtTimeOff, &prtKey);
+          if (!prtBlen && M.getCodec(tNumber) == "subtitle") { continue; }
           meta.update(prtTime, prtTimeOff, tNumber, prtBlen, prtBpos, prtKey && it.trackType != "audio");
           sawParts = true;
         }
@@ -326,17 +330,23 @@ namespace Mist{
   }
 
   void InputMP4::getNext(size_t idx) { // get next part from track in stream
+    bool skipPacket = false;
     do {
       thisPacket.null();
+      skipPacket = false;
 
       if (curPositions.empty()) {
-        // fMP4 file? Seek to the right header and read it in
-        if (nextBox) {
-          uint32_t trackId = M.getID(idx);
-          MP4::TrackHeader & thisHeader = headerData(trackId);
-
+        std::set<size_t> indexes;
+        if (idx != INVALID_TRACK_ID) {
+          indexes.insert(idx);
+        } else {
+          indexes = M.getValidTracks();
+        }
+        // fMP4 file? Seek to the right header and read it in, until one contains the wanted tracks
+        while (nextBox && curPositions.empty()) {
           std::string boxType;
           while (boxType != "moof") {
+            if (inFile.getSize() != std::string::npos && nextBox + 12 > inFile.getSize()) { return; }
             if (!shiftTo(nextBox, 12)) { return; }
             boxType = std::string(readBuffer + (nextBox - readPos) + 4, 4);
             if (boxType == "moof") { break; }
@@ -352,7 +362,7 @@ namespace Mist{
           {
             MP4::Box moofBox(readBuffer + (nextBox - readPos), false);
 
-            thisHeader.nextMoof();
+            for (auto & currIdx : indexes) { headerData(M.getID(currIdx)).nextMoof(); }
             // Loop over traf boxes inside the moof box, but them in our header parser
             std::deque<MP4::TRAF> trafs = ((MP4::MOOF *)&moofBox)->getChildren<MP4::TRAF>();
             for (std::deque<MP4::TRAF>::iterator t = trafs.begin(); t != trafs.end(); ++t) {
@@ -360,17 +370,21 @@ namespace Mist{
                 WARN_MSG("Could not find thfd box inside traf box!");
                 continue;
               }
-              if (t->getChild<MP4::TFHD>().getTrackID() == trackId) { thisHeader.read(*t); }
+              uint32_t trackId = t->getChild<MP4::TFHD>().getTrackID();
+              if (indexes.count(M.trackIDToIndex(trackId))) { headerData(trackId).read(*t); }
             }
           }
 
-          size_t headerDataSize = thisHeader.size();
           MP4::PartTime addPart;
-          addPart.trackID = idx;
-          for (size_t i = 0; i < headerDataSize; i++) {
-            thisHeader.getPart(i, &addPart.bpos, &addPart.size, &addPart.time, &addPart.offset, &addPart.keyframe, moofPos);
-            addPart.index = i;
-            curPositions.insert(addPart);
+          for (auto & currIdx : indexes) {
+            MP4::TrackHeader & thisHeader = headerData(M.getID(currIdx));
+            size_t headerDataSize = thisHeader.size();
+            addPart.trackID = currIdx;
+            for (size_t i = 0; i < headerDataSize; i++) {
+              thisHeader.getPart(i, &addPart.bpos, &addPart.size, &addPart.time, &addPart.offset, &addPart.keyframe, moofPos);
+              addPart.index = i;
+              curPositions.insert(addPart);
+            }
           }
           nextBox += boxSize;
         }
@@ -384,6 +398,7 @@ namespace Mist{
       if (!shiftTo(curPart.bpos, curPart.size)) { return; }
 
       if (M.getCodec(curPart.trackID) == "subtitle") {
+        skipPacket = curPart.size <= 2;
         static JSON::Value thisPack;
         thisPack.null();
         thisPack["trackid"] = (uint64_t)curPart.trackID;
@@ -397,7 +412,19 @@ namespace Mist{
         }
 
         thisPack["time"] = curPart.time;
-        if (curPart.duration) { thisPack["duration"] = curPart.duration; }
+        DTSC::Parts parts(M.parts(curPart.trackID));
+        uint64_t duration = parts.getDuration(M.getPartIndex(curPart.time, curPart.trackID));
+        // Empty samples (that end a cue) are not in our metadata, so the part duration runs until
+        // the next cue. The cue really ends where the next sample in the file starts.
+        MP4::TrackHeader & subHeader = headerData(M.getID(curPart.trackID));
+        if (curPart.index + 1 < subHeader.size()) {
+          uint64_t nextTime = 0;
+          subHeader.getPart(curPart.index + 1, 0, 0, &nextTime);
+          if (nextTime > curPart.time && (!duration || nextTime - curPart.time < duration)) {
+            duration = nextTime - curPart.time;
+          }
+        }
+        thisPack["duration"] = duration;
         thisPack["keyframe"] = true;
         std::string tmpStr = thisPack.toNetPacked();
         thisPacket.reInit(tmpStr.data(), tmpStr.size());
@@ -418,7 +445,7 @@ namespace Mist{
           curPositions.insert(curPart);
         }
       }
-    } while (idx != INVALID_TRACK_ID && thisIdx != idx);
+    } while (skipPacket || (idx != INVALID_TRACK_ID && thisIdx != idx));
   }
 
   void InputMP4::seek(uint64_t seekTime, size_t idx){// seek to a point
@@ -513,25 +540,38 @@ namespace Mist{
       }
     }
 
+    size_t loopCount = 0;
     while (readPos+readBuffer.size() < pos+len && inFile && keepRunning()){
-      inFile.readSome((pos+len) - (readPos+readBuffer.size()), *this);
+      size_t toRead = (pos + len) - (readPos + readBuffer.size());
+      size_t bytesRead = inFile.readSome(toRead, *this);
+      if (bytesRead == 0) {
+        // No data was read, avoid infinite loop
+        break;
+      }
+      // Only check keepRunning every 64 iterations to avoid excessive overhead
+      if ((++loopCount & 63) == 0 && !keepRunning()) { break; }
     }
     if (readPos+readBuffer.size() < pos+len){
-      if (inFile.getSize() != std::string::npos || inFile.getSize() > readPos+readBuffer.size()){
-        FAIL_MSG("Read unsuccessful at %" PRIu64 ", seeking to retry...", readPos+readBuffer.size());
-        readBuffer.truncate(0);
-        if (!inFile.seek(pos)){
-          return false;
-        }
-        readPos = inFile.getPos();
-        while (readPos+readBuffer.size() < pos+len && inFile && keepRunning()){
-          inFile.readSome((pos+len) - (readPos+readBuffer.size()), *this);
-        }
-        if (readPos+readBuffer.size() < pos+len){
-          return false;
-        }
-      }else{
+      if (inFile.getSize() != std::string::npos && inFile.getSize() <= readPos + readBuffer.size()) {
         WARN_MSG("Attempt to read past end of file!");
+        return false;
+      }
+      FAIL_MSG("Read unsuccessful at %" PRIu64 ", seeking to retry...", readPos + readBuffer.size());
+      readBuffer.truncate(0);
+      if (!inFile.seek(pos)) { return false; }
+      readPos = inFile.getPos();
+      while (readPos + readBuffer.size() < pos + len && inFile && keepRunning()) {
+        size_t toRead = (pos + len) - (readPos + readBuffer.size());
+        size_t bytesRead = inFile.readSome(toRead, *this);
+        if (bytesRead == 0) {
+          // No data was read, avoid infinite loop
+          break;
+        }
+        // Only check keepRunning every 64 iterations to avoid excessive overhead
+        if ((++loopCount & 63) == 0 && !keepRunning()) { break; }
+      }
+      if (readPos + readBuffer.size() < pos + len) {
+        WARN_MSG("Still unable to read required data after retry");
         return false;
       }
     }

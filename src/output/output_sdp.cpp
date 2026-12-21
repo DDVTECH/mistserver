@@ -17,9 +17,10 @@ namespace Mist{
   /// \param  targetIP: (Multicast supported) IP address we are pushing the stream towards
   void OutSDP::initTracks(uint32_t & port, std::string targetIP){
     for (std::map<size_t, Comms::Users>::iterator it = userSelect.begin(); it != userSelect.end(); ++it){
-      SDP::Track newTrk;
+      SDP::Track & newTrk = sdpState.tracks[it->first];
       newTrk.setPackCodec(&M, it->first);
       if (!newTrk.prepareSockets(targetIP, port)){
+        sdpState.tracks.erase(it->first);
         FAIL_MSG("Could not bind required UDP sockets. Aborting push...");
         parseData = false;
         wantRequest = true;
@@ -29,7 +30,6 @@ namespace Mist{
       if (port){
         port+=2;
       }
-      sdpState.tracks.insert(std::pair<size_t,SDP::Track>(it->first, newTrk));
     }
   }
   
@@ -48,6 +48,10 @@ namespace Mist{
       }
       // Add meta tracks to sdpState
       initTracks(port, targetIP);
+      if (sdpState.tracks.size() != userSelect.size()) {
+        onFail("Could not bind the UDP sockets needed to push RTP", true);
+        return;
+      }
       myConn.SendNow(generateSDP(targetIP, streamName));
       INFO_MSG("Pushing %zu tracks towards target address '%s'.", sdpState.tracks.size(), targetIP.c_str());
     }
@@ -101,7 +105,7 @@ namespace Mist{
     capa["codecs"][0u][10u].append("+PCM");
     capa["codecs"][0u][11u].append("+opus");
     capa["codecs"][0u][12u].append("+MP2");
-    capa["codecs"][0u][12u].append("+AV1");
+    capa["codecs"][0u][13u].append("+AV1");
 
     { // SDP playback method
       JSON::Value & M = capa["methods"].append();
@@ -154,6 +158,9 @@ namespace Mist{
     size_t dataLen = 0;
     thisPacket.getString("data", dataPointer, dataLen);
     uint64_t timestamp = thisPacket.getTime();
+
+    // Tracks that failed to set up have no sockets to send through
+    if (!sdpState.tracks.count(thisIdx)) { return; }
 
     SDP::Track & sdpTrk = sdpState.tracks[thisIdx];
     uint64_t offset = thisPacket.getInt("offset");

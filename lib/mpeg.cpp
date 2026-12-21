@@ -1,5 +1,7 @@
 #include "mpeg.h"
 
+#include "nal.h"
+
 namespace Mpeg{
 
   MP2Info parseMP2Header(const std::string &hdr){return parseMP2Header(hdr.c_str());}
@@ -12,7 +14,7 @@ namespace Mpeg{
     int mpegVersion = 1 - ((hdr[1] >> 3) & 0x01);
     // samplerate is encoded in bits 0x0C of header[2];
     res.sampleRate = sampleRates[mpegVersion][((hdr[2] >> 2) & 0x03)] * 1000;
-    res.channels = 2 - (hdr[3] >> 7);
+    res.channels = ((hdr[3] >> 6) & 0x03) == 3 ? 1 : 2; // only mode 3 is mono
     res.layer = 4 - ((hdr[1] >> 1) & 0x03);
     return res;
   }
@@ -79,5 +81,32 @@ namespace Mpeg{
     MPEG2Info res;
     parseMPEG2Headers(hdr, len, res);
     return res;
+  }
+
+  /// Returns the sequence header and extension from the given frame as init data, or an empty string if not present
+  std::string getMPEG2Init(const char *data, size_t len) {
+    std::string seqHdr, seqExt;
+    const char *end = data + len;
+    const char *startCode = nalu::scanAnnexB(data, len);
+    while (startCode) {
+      const char *unit = startCode + 3;
+      const char *next = nalu::scanAnnexB(unit, end - unit);
+      const char *unitEnd = nalu::nalEndPosition(unit, (next ? next : end) - unit);
+      if (unitEnd > unit) {
+        uint8_t type = unit[0];
+        if (type == 0xB3 && !seqHdr.size()) seqHdr.assign(unit, unitEnd - unit);
+        // Extension ID 1 is the sequence extension
+        if (type == 0xB5 && unitEnd - unit > 1 && ((uint8_t)unit[1] >> 4) == 1 && !seqExt.size())
+          seqExt.assign(unit, unitEnd - unit);
+        // Headers come before the GOP header and pictures
+        if (type == 0xB8 || type == 0x00) break;
+      }
+      startCode = next;
+    }
+    if (!seqHdr.size()) return "";
+    // Same layout as the TS input uses
+    std::string init = std::string("\000\000\001", 3) + seqHdr;
+    if (seqExt.size()) init += std::string("\000\000\001", 3) + seqExt;
+    return init;
   }
 }// namespace Mpeg

@@ -284,8 +284,8 @@ namespace Mist{
         it->second.sorter.addPacket(pack);
         DONTEVEN_MSG("Added %zu B RTP packet to buffer with start time %u and SSRC %u: %s", bytesRead, pack.getTimeStamp(), pack.getSSRC(), pack.toString().c_str());
       }
-      // Send RTCP packet back to host
-      if (Util::bootSecs() > it->second.rtcpSent + rtcpInterval){
+      // Send RTCP packet back to host, if we know where to send it
+      if (it->second.rtcp.getRemoteAddr() && Util::bootSecs() > it->second.rtcpSent + rtcpInterval) {
         it->second.rtcpSent = Util::bootSecs();
         it->second.pack.sendRTCP_RR(it->second, [&it](const char* data, size_t len){
           it->second.rtcp.SendNow(data, len);

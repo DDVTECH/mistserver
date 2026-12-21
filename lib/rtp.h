@@ -166,6 +166,7 @@ namespace RTP{
     void setCallbacks(std::function<void(const DTSC::Packet &pkt)> cbPack,
                       std::function<void(const uint64_t track, const std::string &initData)> cbInit);
     void addRTP(const RTP::Packet &rPkt);
+    void flush();
     void timeSync(uint32_t rtpTime, int64_t msDiff);
     virtual void outPacket(const DTSC::Packet &pkt){
       if (cbPack){cbPack(pkt);}
@@ -203,9 +204,41 @@ namespace RTP{
     void handleAAC(uint64_t msTime, char *pl, uint32_t plSize);
     void handleMP2(uint64_t msTime, char *pl, uint32_t plSize);
     void handleMPEG2(uint64_t msTime, char *pl, uint32_t plSize);
+    void flushMPEG2();
+    Util::ResizeablePointer mpeg2Buffer; ///< For collecting all RTP packets of one MPEG2 frame
+    uint64_t mpeg2Time{0};
+    bool mpeg2Key{false};
     void handleHEVC(uint64_t msTime, char *pl, uint32_t plSize, bool missed);
     void handleHEVCSingle(uint64_t ts, const char *buffer, const uint32_t len, bool isKey);
+    void flushHEVC();
+
+    void handleAC3(uint64_t msTime, const char *pl, uint32_t plSize, bool missed);
+    Util::ResizeablePointer ac3Buffer; ///< For reassembling fragmented AC3 frames
+    uint64_t ac3Time{0};
+
+    void handleVP9(uint64_t msTime, const char *buffer, uint32_t len, bool missed);
+    Util::ResizeablePointer vp9Buffer; ///< For collecting all RTP packets of one VP9 frame
+    uint64_t vp9Time{0};
+    bool vp9Key{false};
+
+    void outputVideoFrame(uint64_t ts, const char *data, size_t len, bool isKey);
+    void startReordering();
+    void emitVideoFrame(uint64_t frameNo, const char *data, size_t len, bool isKey);
+    /// A complete H264/HEVC frame, buffered while the B-frame delay is not known yet
+    struct VideoFrame {
+        uint64_t frameNo;
+        std::string data;
+        bool isKey;
+    };
+    static const size_t REORDER_WINDOW = 8; ///< Amount of frames used to determine the B-frame delay
+    std::deque<VideoFrame> reorderFrames;
+    bool reorderReady; ///< Whether the B-frame delay has been determined
+    uint64_t reorderDelay; ///< B-frame delay in frames
+    uint64_t lastVideoTs; ///< Last outputted H264/HEVC decode time
     h265::initData hevcInfo; ///< For HEVC init parsing
+    uint64_t currHevcTime{0}; ///< Time of the HEVC DTSC packet currently being built (pre-conversion)
+    Util::ResizeablePointer hevcOutBuffer; ///< For collecting all NAL units of one frame into one packet
+    bool hevcBufferWasKey{false};
     Util::ResizeablePointer fuaBuffer; ///< For H264/HEVC FU-A packets
     Util::ResizeablePointer packBuffer; ///< For H264/HEVC regular and STAP packets
     uint64_t packBufferTime{0}; ///< Timestamp of current packBuffer contents
@@ -223,5 +256,6 @@ namespace RTP{
                                             ///< partition; but we might be missing other partitions when they were
                                             ///< lost. (a partition is basically what's called a slice in H264).
     bool vp8BufferHasKeyframe;
+    uint64_t vp8BufferTime{0}; ///< Timestamp of the frame in vp8FrameBuffer
   };
 }// namespace RTP

@@ -52,14 +52,15 @@ namespace SDP{
     void parseSDPEx(const std::string &sdp);
     void updateH264Init(uint64_t trackNo);
     void updateH265Init(uint64_t trackNo);
-    void updateInit(const uint64_t trackNo, const std::string &initData);
     size_t getTrackNoForChannel(uint8_t chan);
     size_t parseSetup(HTTP::Parser &H, const std::string &host, const std::string &source);
     void handleIncomingRTP(const uint64_t track, const RTP::Packet &pkt);
+    bool needsPacketInfo() const;
     // Sets up the transport from SDP data
     bool parseTransport(const std::string &sdpString);
     // Re-inits internal variables and removes all tracks from meta
     void reinitSDP();
+    void flush();
 
   public:
     DTSC::Meta *myMeta;

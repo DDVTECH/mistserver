@@ -1,3 +1,4 @@
+#pragma once
 #include <stdint.h>
 #include <string>
 
@@ -41,4 +42,5 @@ namespace Mpeg{
   bool parseMPEG2Header(const char *hdr, MPEG2Info &mpInfo);
   void parseMPEG2Headers(const char *hdr, uint32_t len, MPEG2Info &mpInfo);
   MPEG2Info parseMPEG2Headers(const char *hdr, uint32_t len);
+  std::string getMPEG2Init(const char *data, size_t len);
 }// namespace Mpeg

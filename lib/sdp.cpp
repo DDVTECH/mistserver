@@ -1,10 +1,12 @@
 #include "sdp.h"
 
+#include "bitstream.h"
 #include "defines.h"
 #include "encode.h"
 #include "h264.h"
 #include "h265.h"
 #include "http_parser.h"
+#include "mpeg.h"
 #include "url.h"
 
 #include <sys/socket.h>
@@ -24,11 +26,6 @@
 // 107+ = unused
 
 namespace SDP{
-
-  static State *snglState = 0;
-  static void snglStateInitCallback(const uint64_t track, const std::string &initData){
-    snglState->updateInit(track, initData);
-  }
 
   Track::Track(){
     rtcpSent = 0;
@@ -169,8 +166,10 @@ namespace SDP{
       mediaDesc << "m=" << M.getType(tid) << " " << port << " RTP/AVP 14"
                 << "\r\n"
                    "a=rtpmap:14 MPA/90000/"
-                << M.getChannels(tid) << "\r\n"
-                << "a=control:track" << tid << "\r\n";
+                << M.getChannels(tid) << "\r\n";
+      // MPA covers all MPEG audio layers; RFC 3555 lets us say which one this is
+      if (codec == "MP2") { mediaDesc << "a=fmtp:14 layer=2\r\n"; }
+      mediaDesc << "a=control:track" << tid << "\r\n";
     }else if (codec == "AC3"){
       mediaDesc << "m=audio " << port << " RTP/AVP 100"
                 << "\r\n"
@@ -222,7 +221,7 @@ namespace SDP{
                 << " RTP/AVP 106\r\n"
                    "a=rtpmap:106 AV1/90000\r\n"
                    "a=cliprect:0,0,"
-                << M.getHeight(tid) << "," << M.getWidth(tid) << "\r\na=framesize:99 " << M.getWidth(tid) << '-'
+                << M.getHeight(tid) << "," << M.getWidth(tid) << "\r\na=framesize:106 " << M.getWidth(tid) << '-'
                 << M.getHeight(tid) << "\r\n"
                 << "a=framerate:" << ((double)M.getFpks(tid)) / 1000.0 << "\r\n"
                 << "a=control:track" << tid << "\r\n";
@@ -267,9 +266,6 @@ namespace SDP{
   /// \return True if we have bound the correct ports, False if we need to abort
   bool Track::prepareSockets(const std::string dest, uint32_t port){
     HIGH_MSG("Preparing sockets for pushing towards '%s' port '%" PRIu32 "'", dest.c_str(), port);
-    int sendbuff = 4 * 1024 * 1024;
-    setsockopt(data.getSock(), SOL_SOCKET, SO_SNDBUF, &sendbuff, sizeof(sendbuff));
-    setsockopt(rtcp.getSock(), SOL_SOCKET, SO_SNDBUF, &sendbuff, sizeof(sendbuff));
     data.setSocketFamily(AF_UNSPEC);
     rtcp.setSocketFamily(AF_UNSPEC);
     data.SetDestination(dest, 1337);
@@ -289,6 +285,11 @@ namespace SDP{
     }
     data.SetDestination(dest, portA);
     rtcp.SetDestination(dest, portB);
+
+    // Set these last as setting the destination or binding may replace the sockets
+    int sendbuff = 4 * 1024 * 1024;
+    setsockopt(data.getSock(), SOL_SOCKET, SO_SNDBUF, &sendbuff, sizeof(sendbuff));
+    setsockopt(rtcp.getSock(), SOL_SOCKET, SO_SNDBUF, &sendbuff, sizeof(sendbuff));
 
     if(portB != portA + 1 || !portA || !portB){
       return false;
@@ -480,7 +481,6 @@ namespace SDP{
   State::State(){
     incomingPacketCallback = 0;
     myMeta = 0;
-    snglState = this;
   }
 
   void State::parseSDP(const std::string &sdp){
@@ -517,6 +517,11 @@ namespace SDP{
         D.mpeg4AuxLen = T.getParamInt("auxiliarydatasizelength");
         D.mpeg4RAP = T.getParamInt("randomaccessindication");
         myMeta->setInit(tid, Encodings::Hex::decode(T.getParamString("config")));
+      }
+      if (myMeta->getCodec(tid) == "MP3" && tracks[tid].getParamString("layer") == "2") {
+        // a=fmtp:14 layer=2 (RFC 3555): MPEG audio layer II instead of the assumed layer III
+        myMeta->setCodec(tid, "MP2");
+        tConv[tid].setProperties(*myMeta, tid);
       }
       if (myMeta->getCodec(tid) == "H264") {
         // a=fmtp:96 packetization-mode=1;
@@ -735,6 +740,10 @@ namespace SDP{
           myMeta->setCodec(tid, "AAC");
           myMeta->setSize(tid, 16);
         }
+        if (trCodec == "AC3") {
+          myMeta->setCodec(tid, "AC3");
+          myMeta->setSize(tid, 16);
+        }
         if (trCodec == "MPA"){
           myMeta->setCodec(tid, "MP3");
           myMeta->setRate(tid, 0);
@@ -755,7 +764,7 @@ namespace SDP{
         continue;
       }
       if (to.substr(0, 12) == "a=framerate:"){
-        if (!myMeta->getRate(tid)){myMeta->setRate(tid, atof(to.c_str() + 12) * 1000);}
+        if (!myMeta->getFpks(tid)) myMeta->setFpks(tid, atof(to.c_str() + 12) * 1000);
         continue;
       }
       if (to.substr(0, 12) == "a=framesize:"){
@@ -905,15 +914,72 @@ namespace SDP{
     return ((double)M->getRate(tid) / 1000.0);
   }
 
-  void State::updateInit(const uint64_t tid, const std::string &initData){
-    myMeta->setInit(tid, initData.data(), initData.size());
+  /// True if any track still misses properties that are only known once media data arrives
+  bool State::needsPacketInfo() const {
+    for (size_t tid : myMeta->getValidTracks()) {
+      const std::string codec = myMeta->getCodec(tid);
+      if ((codec == "MP2" || codec == "MP3") && !myMeta->getChannels(tid)) { return true; }
+      if ((codec == "VP8" || codec == "VP9" || codec == "MPEG2") && !myMeta->getWidth(tid)) { return true; }
+    }
+    return false;
   }
 
   /// Handles RTP packets generically, for both TCP and UDP-based connections.
   /// In case of UDP, expects packets to be pre-sorted.
-  void State::handleIncomingRTP(const uint64_t track, const RTP::Packet &pkt){
-    tConv[track].setCallbacks(incomingPacketCallback, snglStateInitCallback);
+  void State::handleIncomingRTP(const uint64_t track, const RTP::Packet & pkt) {
+    tConv[track].setCallbacks([&](const DTSC::Packet & pkt) {
+      size_t tid = myMeta->trackIDToIndex(pkt.getTrackId(), getpid());
+      if (tid == INVALID_TRACK_ID) { return; }
+      char *d = 0;
+      size_t len = 0;
+      pkt.getString("data", d, len);
+      const std::string codec = myMeta->getCodec(tid);
+
+      if (codec == "MP2" || codec == "MP3") {
+        if (!myMeta->getChannels(tid) && len < 4) {
+          // Must have a sync word and a valid sample rate
+          if (d[0] == 0xFF && (d[1] & 0xE0) == 0xE0 && (d[2] & 0x0C) != 0x0C) {
+            Mpeg::MP2Info info = Mpeg::parseMP2Header(d);
+            myMeta->setRate(tid, info.sampleRate);
+            myMeta->setChannels(tid, info.channels);
+            if (info.layer == 2) { myMeta->setCodec(tid, "MP2"); } // both use the same payload type
+          }
+        }
+      } else if (codec == "VP8") {
+        if (len >= 10 && !myMeta->getWidth(tid) && pkt.getFlag("keyframe")) {
+          if (!memcmp(d + 3, "\x9d\x01\x2a", 3)) {
+            myMeta->setWidth(tid, (((uint8_t)d[7] << 8) | (uint8_t)d[6]) & 0x3FFF);
+            myMeta->setHeight(tid, (((uint8_t)d[9] << 8) | (uint8_t)d[8]) & 0x3FFF);
+          }
+        }
+      } else if (codec == "VP9") {
+        if (len >= 10 && !myMeta->getWidth(tid) && pkt.getFlag("keyframe")) {
+          Utils::bitstream bs;
+          bs.append(d, 10);
+          bs.skip(2); // frame marker
+          uint8_t profile = bs.get(1) | (bs.get(1) << 1);
+          if (profile == 3) { bs.skip(1); }
+          if (!bs.get(2)) { // not showing existing frame
+            bs.skip(2 + 24); // show frame, error resilient, sync code
+            if (profile >= 2) { bs.skip(1); } // bit depth
+            bool isRGB = bs.get(3) == 7;
+            if (!isRGB) { bs.skip(1); } // color range
+            if (profile & 1) { bs.skip(isRGB ? 1 : 3); } // subsampling, reserved
+            uint32_t width = bs.get(16) + 1;
+            uint32_t height = bs.get(16) + 1;
+            myMeta->setWidth(tid, width);
+            myMeta->setHeight(tid, height);
+          }
+        }
+      }
+      if (incomingPacketCallback) { incomingPacketCallback(pkt); }
+    }, [&](const uint64_t tIdx, const std::string & init) { myMeta->setInit(tIdx, init); });
     tConv[track].addRTP(pkt);
+  }
+
+  /// Outputs all data that is still buffered
+  void State::flush() {
+    for (auto & it : tConv) it.second.flush();
   }
 
   /// Re-inits internal variables and removes all tracks from meta

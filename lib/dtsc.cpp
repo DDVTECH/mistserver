@@ -11,6 +11,7 @@
 #include "h265.h"
 #include "langcodes.h"
 #include "mp4_generic.h"
+#include "mpeg.h"
 #include "shared_memory.h"
 #include "stream.h"
 #include "timing.h"
@@ -2455,6 +2456,15 @@ namespace DTSC{
       h265::initData iData(std::string(init, initLen));
       h265::metaInfo mInfo = iData.getMeta();
       if (!t.track.getInt(t.trackWidthField) || !t.track.getInt(t.trackHeightField)) {
+        t.track.setInt(t.trackWidthField, mInfo.width);
+        t.track.setInt(t.trackHeightField, mInfo.height);
+      }
+      if (mInfo.fps >= 1 && !t.track.getInt(t.trackFpksField)) { t.track.setInt(t.trackFpksField, mInfo.fps * 1000.0); }
+    }
+    if (codec == "MPEG2") {
+      Mpeg::MPEG2Info mInfo;
+      Mpeg::parseMPEG2Headers(init, initLen, mInfo);
+      if (mInfo.width && (!t.track.getInt(t.trackWidthField) || !t.track.getInt(t.trackHeightField))) {
         t.track.setInt(t.trackWidthField, mInfo.width);
         t.track.setInt(t.trackHeightField, mInfo.height);
       }

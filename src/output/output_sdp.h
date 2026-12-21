@@ -26,10 +26,7 @@ namespace Mist{
     SDP::State sdpState;
     uint32_t prevRTCP;
     bool exitOnNoRTCP;
-    bool isFileTarget(){
-      INFO_MSG("Checking file target! %s", isRecording()?"yes":"no");
-      return isRecording();
-    }
+    bool isFileTarget() { return isRecording(); }
   };
 }// namespace Mist
 

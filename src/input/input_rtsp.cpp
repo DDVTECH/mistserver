@@ -299,6 +299,21 @@ namespace Mist{
                recH.GetHeader("Content-Type") == "application/sdp") ||
               (recH.hasHeader("Content-type") &&
                recH.GetHeader("Content-type") == "application/sdp")){
+            if (seenSDP) {
+              // Tracks are already set up; parsing again would add duplicate tracks.
+              // Some servers resend the SDP (e.g. as an unsolicited message or keepalive reply).
+              INFO_MSG("Ignoring repeated SDP (%s %s)", recH.method.c_str(), recH.url.c_str());
+              if (recH.method == "ANNOUNCE") {
+                // Server-initiated request: acknowledge it
+                HTTP::Parser resp;
+                resp.protocol = "RTSP/1.0";
+                resp.SetHeader("CSeq", recH.GetHeader("CSeq"));
+                if (session.size()) { resp.SetHeader("Session", session); }
+                resp.SendResponse("200", "OK", tcpCon);
+              }
+              recH.Clean();
+              return true;
+            }
             INFO_MSG("Received SDP");
             seenSDP = true;
             sdpState.parseSDP(recH.body);

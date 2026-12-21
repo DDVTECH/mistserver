@@ -792,9 +792,9 @@ namespace RTP{
 
   uint16_t MPEGVideoHeader::getTotalLen() const{
     uint16_t ret = 4;
-    if (data[0] & 0x08){
+    if (data[0] & 0x04) { // MPEG-2 extension
       ret += 4;
-      if (data[4] & 0x40){ret += data[8];}
+      if (data[4] & 0x40) { ret += data[8] * 4; } // length is in 32-bit words
     }
     return ret;
   }
@@ -937,6 +937,9 @@ namespace RTP{
     trackId = INVALID_TRACK_ID;
     firstTime = 0;
     packCount = 0;
+    reorderReady = false;
+    reorderDelay = 0;
+    lastVideoTs = 0;
     lastSeq = 0;
     vp8BufferHasKeyframe = false;
     curPicParameterSetId = 0;
@@ -973,6 +976,8 @@ namespace RTP{
       m = 48.0;
     }
     setProperties(M.getID(tid), M.getCodec(tid), M.getType(tid), M.getInit(tid), m);
+    // Fall back to the configured frame rate (e.g. from the SDP) if the init data has no timing info
+    if (fps <= 1 && M.getFpks(tid)) fps = M.getFpks(tid) / 1000.0;
   }
 
   void toDTSC::setCallbacks(std::function<void(const DTSC::Packet &pkt)> cbP,
@@ -1056,9 +1061,8 @@ namespace RTP{
     if (codec == "VP8"){
       return handleVP8(msTime, pl, plSize, missed, false);
     }
-    if (codec == "VP9"){
-      return handleVP8(msTime, pl, plSize, missed, false);
-    }
+    if (codec == "VP9") { return handleVP9(msTime, pl, plSize, missed); }
+    if (codec == "AC3") { return handleAC3(msTime, pl, plSize, missed); }
     // Trivial codecs just fill a packet with raw data and continue. Easy peasy, lemon squeezy.
     if (codec == "ALAW" || codec == "opus" || codec == "PCM" || codec == "ULAW"){
       if (codec == "opus"){
@@ -1142,15 +1146,47 @@ namespace RTP{
   }
 
   void toDTSC::handleMPEG2(uint64_t msTime, char *pl, uint32_t plSize){
-    if (plSize < 5){
+    // The header is 4 bytes, or at least 8 if it has the MPEG-2 extension
+    if (plSize < 5 || ((pl[0] & 0x04) && plSize < 9)) {
       WARN_MSG("Empty packet ignored!");
       return;
     }
-    ///\TODO Merge packets with same timestamp together
-    HIGH_MSG("Received MPEG2 packet: %s", RTP::MPEGVideoHeader(pl).toString().c_str());
-    DTSC::Packet nextPack;
-    nextPack.genericFill(msTime, 0, trackId, pl + 4, plSize - 4, 0, false);
-    outPacket(nextPack);
+    MPEGVideoHeader head(pl);
+    HIGH_MSG("Received MPEG2 packet: %s", head.toString().c_str());
+    uint32_t headLen = head.getTotalLen();
+    if (headLen >= plSize) {
+      WARN_MSG("MPEG2 header exceeds the RTP packet size, ignoring packet");
+      return;
+    }
+    const char *data = pl + headLen;
+    uint32_t len = plSize - headLen;
+
+    // All packets of a frame share the same timestamp
+    if (mpeg2Buffer.size() && mpeg2Time != msTime) { flushMPEG2(); }
+    if (!mpeg2Buffer.size()) {
+      // Frames start with a sequence, GOP or picture header. If there is none, we missed the start.
+      if (len < 4 || memcmp(data, "\000\000\001", 3)) { return; }
+      uint8_t type = data[3];
+      if (type != 0xB3 && type != 0xB8 && type != 0x00) { return; }
+      mpeg2Time = msTime;
+      mpeg2Key = false;
+    }
+    if ((pl[2] & 0x07) == 1) { mpeg2Key = true; } // I-frame
+    mpeg2Buffer.append(data, len);
+  }
+
+  /// Outputs the MPEG2 frame that is currently being collected, if any
+  void toDTSC::flushMPEG2() {
+    if (!mpeg2Buffer.size()) { return; }
+    const std::string newInit = Mpeg::getMPEG2Init(mpeg2Buffer, mpeg2Buffer.size());
+    if (newInit.size() && newInit != init) {
+      init = newInit;
+      fps = Mpeg::parseMPEG2Header(init).fps;
+      outInit(trackId, init);
+    }
+    // Nothing can be decoded before the first sequence header
+    if (init.size()) { outputVideoFrame(mpeg2Time, mpeg2Buffer, mpeg2Buffer.size(), mpeg2Key); }
+    mpeg2Buffer.truncate(0);
   }
 
   void toDTSC::handleHEVC(uint64_t msTime, char *pl, uint32_t plSize, bool missed){
@@ -1240,7 +1276,7 @@ namespace RTP{
           init = newInit;
           outInit(trackId, init);
           h265::metaInfo MI = hevcInfo.getMeta();
-          fps = MI.fps;
+          if (MI.fps > 1) fps = MI.fps;
         }
       }
       return;
@@ -1248,36 +1284,93 @@ namespace RTP{
       break;
     }
 
-    uint32_t offset = 0;
-    uint64_t newTs = ts;
-    if (fps > 1){
-      // Assume a steady frame rate, clip the timestamp based on frame number.
-      uint64_t frameNo = (ts / (1000.0 / fps)) + 0.5;
-      if (frameNo < packCount){
-        packCount = frameNo;
-      }
-      // More than 32 frames behind? We probably skipped something, somewhere...
-      if ((frameNo - packCount) > 32){
-        packCount = frameNo;
-      }
-      // After some experimentation, we found that the time offset is the difference between the
-      // frame number and the packet counter, times the frame rate in ms
-      offset = (frameNo - packCount) * (1000.0 / fps);
-      //... and the timestamp is the packet counter times the frame rate in ms.
-      newTs = packCount * (1000.0 / fps);
-      VERYHIGH_MSG("Packing time %" PRIu64 " = %sframe %" PRIu64 " (%.2f FPS). Expected %" PRIu64
-                   " -> +%" PRIu64 "/%" PRIu32,
-                   ts, (isKey ? "key" : "i"), frameNo, fps, packCount, (frameNo - packCount), offset);
-    }else{
-      // For non-steady frame rate, assume no offsets are used and the timestamp is already correct
-      VERYHIGH_MSG("Packing time %" PRIu64 " = %sframe %" PRIu64 " (variable rate)", ts,
-                   isKey ? "key" : "i", packCount);
+    // One packet per timestamp with one or more NAL units
+    if (hevcOutBuffer.size() && currHevcTime != ts) flushHEVC();
+    if (!hevcOutBuffer.size()) {
+      currHevcTime = ts;
+      hevcBufferWasKey = false;
     }
-    // Fill the new DTSC packet, buffer it.
+    hevcBufferWasKey |= isKey;
+    hevcOutBuffer.append(buffer, len);
+  }
+
+  /// Outputs the collected NAL units of the current HEVC frame as a single packet
+  void toDTSC::flushHEVC() {
+    outputVideoFrame(currHevcTime, hevcOutBuffer, hevcOutBuffer.size(), hevcBufferWasKey);
+    hevcOutBuffer.truncate(0);
+  }
+
+  /// Outputs a complete H264/HEVC/MPEG2 frame. Accounts for B-frames.
+  void toDTSC::outputVideoFrame(uint64_t ts, const char *data, size_t len, bool isKey) {
+    if (fps <= 1) {
+      // For non-steady frame rate, assume no offsets are used and the timestamp is already correct
+      DTSC::Packet nextPack;
+      nextPack.genericFill(ts, 0, trackId, data, len, 0, isKey);
+      outPacket(nextPack);
+      return;
+    }
+    uint64_t frameNo = (ts / (1000.0 / fps)) + 0.5;
+    if (!reorderReady) {
+      reorderFrames.push_back(VideoFrame{frameNo, std::string(data, len), isKey});
+      if (reorderFrames.size() >= REORDER_WINDOW) startReordering();
+      return;
+    }
+    emitVideoFrame(frameNo, data, len, isKey);
+  }
+
+  /// Determines the B-frame delay from the buffered first frames, then outputs them
+  void toDTSC::startReordering() {
+    reorderReady = true;
+    reorderDelay = 0;
+    if (!reorderFrames.size()) return;
+
+    // Decode order frame i has decode time first + i, which may not exceed its presentation time
+    uint64_t first = reorderFrames.front().frameNo;
+    for (size_t i = 0; i < reorderFrames.size(); ++i) {
+      if (first + i > reorderFrames[i].frameNo + reorderDelay) reorderDelay = first + i - reorderFrames[i].frameNo;
+    }
+    if (reorderDelay > REORDER_WINDOW) reorderDelay = 0; // Not a reordering pattern, but a gap or jump
+    HIGH_MSG("%s track %" PRIu64 ": decode times are %" PRIu64 " frames behind presentation times", codec.c_str(), trackId, reorderDelay);
+    for (const auto & F : reorderFrames) emitVideoFrame(F.frameNo, F.data.data(), F.data.size(), F.isKey);
+    reorderFrames.clear();
+  }
+
+  void toDTSC::emitVideoFrame(uint64_t frameNo, const char *data, size_t len, bool isKey) {
+    double frameMs = 1000.0 / fps;
+
+    // Resync if the frame number is out of the expected range: we probably skipped something, somewhere...
+    if (!packCount || frameNo + reorderDelay < packCount || frameNo > packCount + 32) packCount = frameNo;
+    uint64_t newTs = (packCount - reorderDelay) * frameMs;
+
+    // Decode times must keep increasing, even across a resync
+    if (lastVideoTs && newTs <= lastVideoTs) newTs = lastVideoTs + 1;
+    uint64_t presentTs = frameNo * frameMs;
+    uint32_t offset = presentTs > newTs ? presentTs - newTs : 0;
+    VERYHIGH_MSG("Packing %sframe %" PRIu64 " (%.2f FPS) as %" PRIu64 "+%" PRIu32, isKey ? "key" : "i", frameNo, fps, newTs, offset);
+    lastVideoTs = newTs;
+    ++packCount;
     DTSC::Packet nextPack;
-    nextPack.genericFill(newTs, offset, trackId, buffer, len, 0, isKey);
-    packCount++;
+    nextPack.genericFill(newTs, offset, trackId, data, len, 0, isKey);
     outPacket(nextPack);
+  }
+
+  /// Outputs any data that is still being collected, for use when the stream has ended
+  void toDTSC::flush() {
+    if (h264OutBuffer.size()) {
+      outputVideoFrame(currH264Time, h264OutBuffer, h264OutBuffer.size(), h264BufferWasKey);
+      h264OutBuffer.assign(0, 0);
+    }
+    if (hevcOutBuffer.size()) flushHEVC();
+    flushMPEG2();
+    if (vp8FrameBuffer.size()) {
+      DTSC::Packet nextPack;
+      nextPack.genericFill(vp8BufferTime, 0, trackId, vp8FrameBuffer, vp8FrameBuffer.size(), 0, vp8BufferHasKeyframe);
+      packCount++;
+      outPacket(nextPack);
+      vp8FrameBuffer.assign(0, 0);
+      vp8BufferHasKeyframe = false;
+    }
+    if (!reorderReady) startReordering();
   }
 
   /// Handles common H264 packets types, but not all.
@@ -1387,39 +1480,7 @@ namespace RTP{
 
     //Send an outPacket every time the timestamp updates
     if (currH264Time != ts){
-      //calculate the "packet" (which might be more than one actual packet) timestamp
-      uint32_t offset = 0;
-      uint64_t newTs = currH264Time;
-
-      if (fps > 1){
-        // Assume a steady frame rate, clip the timestamp based on frame number.
-        uint64_t frameNo = (currH264Time / (1000.0 / fps)) + 0.5;
-        if (frameNo < packCount){
-          packCount = frameNo;
-        }
-        // More than 32 frames behind? We probably skipped something, somewhere...
-        if ((frameNo - packCount) > 32){
-          packCount = frameNo;
-        }
-        // After some experimentation, we found that the time offset is the difference between the
-        // frame number and the packet counter, times the frame rate in ms
-        offset = (frameNo - packCount) * (1000.0 / fps);
-        //... and the timestamp is the packet counter times the frame rate in ms.
-        newTs = packCount * (1000.0 / fps);
-        VERYHIGH_MSG("Packing time %" PRIu64 " = %sframe %" PRIu64 " (%.2f FPS). Expected %" PRIu64
-                     " -> +%" PRIu64 "/%" PRIu32,
-                     ts, isKey ? "key" : "i", frameNo, fps, packCount, (frameNo - packCount), offset);
-      }else{
-        // For non-steady frame rate, assume no offsets are used and the timestamp is already
-        // correct
-        VERYHIGH_MSG("Packing time %" PRIu64 " = %sframe %" PRIu64 " (variable rate)", currH264Time,
-                     isKey ? "key" : "i", packCount);
-      }
-      // Fill the new DTSC packet, buffer it.
-      DTSC::Packet nextPack;
-      nextPack.genericFill(newTs, offset, trackId, h264OutBuffer, h264OutBuffer.size(), 0, h264BufferWasKey);
-      packCount++;
-      outPacket(nextPack);
+      outputVideoFrame(currH264Time, h264OutBuffer, h264OutBuffer.size(), h264BufferWasKey);
 
       //Clear the buffers, reset the time to current
       h264OutBuffer.assign(0, 0);
@@ -1519,6 +1580,118 @@ namespace RTP{
                      h264::isKeyframe(buffer + lastStart + 4, len - lastStart - 4));
   }
 
+  /// Returns the size in bytes of the AC3 frame starting at data, or 0 if it is not a valid frame header
+  static uint32_t ac3FrameSize(const char *data, uint32_t len) {
+    static const uint16_t bitrates[19] = {32,  40,  48,  56,  64,  80,  96,  112, 128, 160,
+                                          192, 224, 256, 320, 384, 448, 512, 576, 640};
+    if (len < 5 || (uint8_t)data[0] != 0x0B || (uint8_t)data[1] != 0x77) return 0;
+    uint8_t fscod = (uint8_t)data[4] >> 6;
+    uint8_t frmsizecod = (uint8_t)data[4] & 0x3F;
+    if (fscod > 2 || frmsizecod > 37) return 0;
+    uint32_t bitrate = bitrates[frmsizecod / 2];
+    if (fscod == 0) return bitrate * 4;
+    if (fscod == 2) return bitrate * 6;
+    return (bitrate * 1536 / 44100 + (frmsizecod & 1)) * 2;
+  }
+
+  /// Handles AC3 RTP payloads, see RFC 4184
+  void toDTSC::handleAC3(uint64_t msTime, const char *pl, uint32_t plSize, bool missed) {
+    if (plSize < 2) return;
+    uint8_t frameType = pl[0] & 0x03; // 0 = complete frames, 1 and 2 = initial fragment, 3 = other fragment
+    uint8_t frameCount = pl[1];
+    const char *data = pl + 2;
+    uint32_t len = plSize - 2;
+    // Each AC3 frame contains 1536 samples; multiplier is the amount of samples per millisecond
+    double frameMs = 1536 / multiplier;
+    if (frameType == 0) {
+      ac3Buffer.truncate(0);
+      for (uint8_t i = 0; i < frameCount && len; ++i) {
+        uint32_t frameSize = ac3FrameSize(data, len);
+        if (!frameSize || frameSize > len) frameSize = len;
+        DTSC::Packet nextPack;
+        nextPack.genericFill(msTime + i * frameMs, 0, trackId, data, frameSize, 0, true);
+        outPacket(nextPack);
+        data += frameSize;
+        len -= frameSize;
+      }
+      return;
+    }
+    // Fragmented frame, we wait for completion
+    if (frameType == 1 || frameType == 2) {
+      ac3Buffer.assign(data, len);
+      ac3Time = msTime;
+    } else {
+      if (missed || !ac3Buffer.size()) {
+        ac3Buffer.truncate(0);
+        return;
+      }
+      ac3Buffer.append(data, len);
+    }
+    uint32_t frameSize = ac3FrameSize(ac3Buffer, ac3Buffer.size());
+    if (frameSize && ac3Buffer.size() >= frameSize) {
+      DTSC::Packet nextPack;
+      nextPack.genericFill(ac3Time, 0, trackId, ac3Buffer, frameSize, 0, true);
+      outPacket(nextPack);
+      ac3Buffer.truncate(0);
+    }
+  }
+
+  /// Handles VP9 RTP payloads, see RFC 9628
+  void toDTSC::handleVP9(uint64_t msTime, const char *buffer, uint32_t len, bool missed) {
+    if (len < 2) return;
+    uint8_t flags = buffer[0];
+    bool hasPictureId = flags & 0x80;
+    bool interPredicted = flags & 0x40;
+    bool hasLayerIndices = flags & 0x20;
+    bool flexibleMode = flags & 0x10;
+    bool startOfFrame = flags & 0x08;
+    bool endOfFrame = flags & 0x04;
+    bool hasScalability = flags & 0x02;
+
+    // Determine the size of the payload descriptor
+    uint32_t pos = 1;
+    if (hasPictureId && pos < len) pos += ((uint8_t)buffer[pos] & 0x80) ? 2 : 1; // 7 or 15 bit picture ID
+    if (hasLayerIndices) pos += flexibleMode ? 1 : 2; // layer indices, plus TL0PICIDX in non-flexible mode
+    if (flexibleMode && interPredicted) {
+      // Up to 3 reference indices, each byte signals whether another one follows
+      for (int i = 0; i < 3 && pos < len; ++i) {
+        bool more = buffer[pos++] & 0x01;
+        if (!more) break;
+      }
+    }
+    if (hasScalability && pos < len) {
+      uint8_t ss = buffer[pos++];
+      uint8_t spatialLayers = (ss >> 5) + 1;
+      if (ss & 0x10) pos += 4 * spatialLayers; // resolutions
+      if ((ss & 0x08) && pos < len) {
+        uint8_t groupCount = buffer[pos++];
+        for (uint8_t i = 0; i < groupCount && pos < len; ++i) { pos += 1 + (((uint8_t)buffer[pos] >> 2) & 0x03); }
+      }
+    }
+    if (pos >= len) {
+      WARN_MSG("VP9 payload descriptor exceeds the RTP packet size, ignoring packet");
+      return;
+    }
+
+    if (startOfFrame) {
+      vp9Buffer.assign(buffer + pos, len - pos);
+      vp9Time = msTime;
+      vp9Key = !interPredicted && !(buffer[pos] & 0x04); // not all senders set the P bit
+    } else {
+      if (missed || !vp9Buffer.size()) {
+        vp9Buffer.truncate(0);
+        return;
+      }
+      vp9Buffer.append(buffer + pos, len - pos);
+    }
+    if (endOfFrame && vp9Buffer.size()) {
+      DTSC::Packet nextPack;
+      nextPack.genericFill(vp9Time, 0, trackId, vp9Buffer, vp9Buffer.size(), 0, vp9Key);
+      outPacket(nextPack);
+      vp9Buffer.truncate(0);
+    }
+  }
+
   void toDTSC::handleVP8(uint64_t msTime, const char *buffer, const uint32_t len, bool missed, bool hasPadding){
 
     // 1 byte is required but we assume that there some payload
@@ -1595,7 +1768,7 @@ namespace RTP{
       // new frame and nothing missed? Send.
       if (start_of_frame && !missed){
         DTSC::Packet nextPack;
-        nextPack.genericFill(msTime, 0, trackId, vp8FrameBuffer, vp8FrameBuffer.size(), 0, vp8BufferHasKeyframe);
+        nextPack.genericFill(vp8BufferTime, 0, trackId, vp8FrameBuffer, vp8FrameBuffer.size(), 0, vp8BufferHasKeyframe);
         packCount++;
         outPacket(nextPack);
       }
@@ -1617,6 +1790,7 @@ namespace RTP{
       if (!vp8FrameBuffer.assign(vp8_payload_buffer, vp8_payload_size)){
         FAIL_MSG("Failed to assign vp8 buffer data.");
       }
+      vp8BufferTime = msTime;
     }else{
       vp8FrameBuffer.append(vp8_payload_buffer, vp8_payload_size);
     }

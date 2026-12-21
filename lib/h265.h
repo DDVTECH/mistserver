@@ -37,7 +37,7 @@ namespace h265{
     initData(const std::string &hvccData);
     void addUnit(const char *data);
     void addUnit(const std::string &data);
-    bool haveRequired();
+    bool haveRequired() const;
     std::string generateHVCC();
     metaInfo getMeta();
     const std::set<std::string> &getVPS() const;

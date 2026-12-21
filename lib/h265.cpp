@@ -142,8 +142,8 @@ namespace h265{
     }
   }
 
-  bool initData::haveRequired(){
-    return (nalUnits.count(32) && nalUnits.count(33) && nalUnits.count(34));
+  bool initData::haveRequired() const {
+    return nalUnits.count(32) && nalUnits.count(33) && nalUnits.count(34);
   }
 
   std::string initData::generateHVCC(){

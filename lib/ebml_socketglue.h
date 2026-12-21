@@ -1,5 +1,4 @@
 #pragma once
-#include "bitfields.h"
 #include "dtsc.h"
 #include "ebml.h"
 #include "socket.h"
@@ -67,6 +66,8 @@ namespace EBML{
       uint64_t ctr{0}; /// ingested frame count
       uint64_t rem{0}; /// removed frame count
       uint64_t finished{INVALID_TRACK_ID};
+      uint64_t lastTime{0}; /// Latest (decode) timestamp, if hasLast is set
+      bool hasLast{false};
       bool initialized{false};
       bool hasPackets();
       void finish();
@@ -82,7 +83,7 @@ namespace EBML{
     public:
       void enableData(bool enable);
       void parseElement(const Element & E, const uint64_t bpos, DTSC::Meta & meta);
-      void parseBlock(const Block & B, const DTSC::Meta & M);
+      void parseBlock(const Block & B, const DTSC::Meta & M, bool isKeyframe);
       void finish();
       void flush();
       void postHeader(DTSC::Meta & meta);

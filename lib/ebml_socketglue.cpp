@@ -343,6 +343,8 @@ namespace EBML{
     if (codec == "V_MPEG2") {
       trueCodec = "MPEG2";
       trueType = "video";
+      tmpElem = E.findChild(EBML::EID_CODECPRIVATE);
+      if (tmpElem) { init = tmpElem.getValStringUntrimmed(); }
     }
     if (codec == "V_MJPEG") {
       trueCodec = "JPEG";
@@ -424,7 +426,6 @@ namespace EBML{
     meta.setLang(idx, lang);
     meta.setCodec(idx, trueCodec);
     meta.setType(idx, trueType);
-    meta.setInit(idx, init);
     if (trueType == "video") {
       tmpElem = E.findChild(EBML::EID_PIXELWIDTH);
       meta.setWidth(idx, tmpElem ? tmpElem.getValUInt() : 0);
@@ -440,6 +441,7 @@ namespace EBML{
       tmpElem = E.findChild(EBML::EID_SAMPLINGFREQUENCY);
       meta.setRate(idx, tmpElem ? (int)tmpElem.getValFloat() : 8000);
     }
+    meta.setInit(idx, init); // Last, so setInit can fill in any missing values
     INFO_MSG("Detected track %" PRIu64 " => %zu: %s", trackID, idx, meta.getTrackIdentifier(idx).c_str());
     return true;
   }
@@ -458,6 +460,7 @@ namespace EBML{
     ctr = 0;
     rem = 0;
     finished = INVALID_TRACK_ID;
+    hasLast = false;
   }
 
   packetData & trackPredictor::getPacketData(bool mustCalcOffsets) {
@@ -484,8 +487,11 @@ namespace EBML{
     uint64_t origTime = p.time;
     // Set new timestamp to first time in sorted array
     p.time = times[0];
-    // Subtract timeOffset if possible
-    if (p.time >= timeOffset) { p.time -= timeOffset; }
+    // Subtract timeOffset if possible but avoid underflows
+    p.time = (p.time >= timeOffset) ? p.time - timeOffset : 0;
+    if (hasLast && p.time <= lastTime) { p.time = lastTime + 1; }
+    lastTime = p.time;
+    hasLast = true;
     // If possible, calculate offset based on original timestamp difference with new timestamp
     if (origTime > p.time) { p.offset = origTime - p.time; }
     // Less than 3 milliseconds off? Assume we needed 0 and it's a rounding error in timestamps.
@@ -552,7 +558,7 @@ namespace EBML{
       dateVal = E.getValDate();
       return;
     }
-    if (E.getType() == EBML::ELEM_BLOCK) {
+    if (E.getID() == EBML::EID_BLOCKGROUP || E.getType() == EBML::ELEM_BLOCK) {
       // Set timeScale if unset
       if (!timeScale && meta.inputLocalVars.isMember("timescale")) {
         timeScale = ((double)meta.inputLocalVars["timescale"].asInt()) / 1000000.0;
@@ -562,8 +568,14 @@ namespace EBML{
         return;
       }
 
+      if (E.getID() == EBML::EID_BLOCKGROUP) {
+        // Blocks have no keyframe flags, but can be inferred as keyframes if no other blocks are referenced
+        const EBML::Element blockElem = E.findChild(EBML::EID_BLOCK);
+        if (blockElem) { parseBlock(EBML::Block(blockElem), meta, !E.findChild(EBML::EID_REFERENCEBLOCK)); }
+        return;
+      }
       EBML::Block B(E);
-      parseBlock(B, meta);
+      parseBlock(B, meta, B.isKeyframe());
     }
   }
 
@@ -599,7 +611,7 @@ namespace EBML{
     return tmpStr;
   }
 
-  void toDTSC::parseBlock(const Block & B, const DTSC::Meta & M) {
+  void toDTSC::parseBlock(const Block & B, const DTSC::Meta & M, bool isKeyframe) {
     uint64_t tNum = B.getTrackNum();
     uint64_t newTime = lastClusterTime + B.getTimecode();
     EBML::trackPredictor & TP = packBuf[tNum];
@@ -608,7 +620,7 @@ namespace EBML{
     bool isAudio = (M.getType(idx) == "audio");
     bool isASS = (M.getCodec(idx) == "subtitle" && M.getInit(idx).size());
     // If this is a new video keyframe, finish the corresponding trackPredictor
-    if (isVideo && B.isKeyframe()) { TP.finish(); }
+    if (isVideo && isKeyframe) { TP.finish(); }
     for (uint64_t frameNo = 0; frameNo < B.getFrameCount(); ++frameNo) {
       if (frameNo) {
         if (M.getCodec(idx) == "AAC") {
@@ -636,7 +648,7 @@ namespace EBML{
           ptr = (char *)assStr.data();
         }
         if (frameSize) {
-          TP.add(newTime * timeScale, tNum, frameSize, lastClusterBPos, B.isKeyframe() && !isAudio, isVideo, withData ? ptr : 0);
+          TP.add(newTime * timeScale, tNum, frameSize, lastClusterBPos, isKeyframe && !isAudio, isVideo, withData ? ptr : 0);
           ++bufferedPacks;
         }
       }
@@ -653,11 +665,11 @@ namespace EBML{
 
   void toDTSC::postHeader(DTSC::Meta & meta) {
     // Record PCMLE tracks as being PCM with swapped endianness
-    std::set<size_t> validTracks = meta.getMySourceTracks(getpid());
+    std::set<size_t> validTracks = meta.getValidTracks();
     for (std::set<size_t>::iterator it = validTracks.begin(); it != validTracks.end(); it++) {
       if (meta.getCodec(*it) == "PCMLE") {
         meta.setCodec(*it, "PCM");
-        swapEndianness.insert(*it);
+        swapEndianness.insert(meta.getID(*it));
       }
     }
   }

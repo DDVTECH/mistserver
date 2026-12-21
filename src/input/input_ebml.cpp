@@ -3,6 +3,7 @@
 #include <mist/bitfields.h>
 #include <mist/defines.h>
 #include <mist/ebml_socketglue.h>
+#include <mist/mpeg.h>
 #include <mist/procs.h>
 
 namespace Mist{
@@ -156,8 +157,9 @@ namespace Mist{
       needed = EBML::Element::needBytes(readBuffer + readBufferOffset, readBuffer.size() - readBufferOffset, readingMinimal);
       readingMinimal = true;
       if (readBuffer.size() >= needed + readBufferOffset){
-        // Make sure TrackEntry types are read whole
-        if (readingMinimal && EBML::Element(readBuffer + readBufferOffset).getID() == EBML::EID_TRACKENTRY){
+        // Make sure TrackEntry and BlockGroup types are read whole
+        const uint32_t elemId = EBML::Element(readBuffer + readBufferOffset).getID();
+        if (readingMinimal && (elemId == EBML::EID_TRACKENTRY || elemId == EBML::EID_BLOCKGROUP)) {
           readingMinimal = false;
           needed = EBML::Element::needBytes(readBuffer + readBufferOffset, readBuffer.size() - readBufferOffset, readingMinimal);
         }
@@ -195,8 +197,9 @@ namespace Mist{
 
       needed = EBML::Element::needBytes(readBuffer + readBufferOffset, readBuffer.size() - readBufferOffset, readingMinimal);
       if (readBuffer.size() >= needed + readBufferOffset){
-        // Make sure TrackEntry types are read whole
-        if (readingMinimal && EBML::Element(readBuffer + readBufferOffset).getID() == EBML::EID_TRACKENTRY){
+        // Make sure TrackEntry and BlockGroup types are read whole
+        const uint32_t elemId = EBML::Element(readBuffer + readBufferOffset).getID();
+        if (readingMinimal && (elemId == EBML::EID_TRACKENTRY || elemId == EBML::EID_BLOCKGROUP)) {
           readingMinimal = false;
           needed = EBML::Element::needBytes(readBuffer + readBufferOffset, readBuffer.size() - readBufferOffset, readingMinimal);
         }
@@ -220,9 +223,69 @@ namespace Mist{
     return true;
   }
 
+  /// Returns true if the given track (or any valid track, if none given) is MPEG-2 and its init data still lacks the
+  /// sequence header or extension
+  bool InputEBML::needsMpeg2Init(size_t idx) const {
+    if (idx == INVALID_TRACK_ID) {
+      for (size_t trackIdx : M.getValidTracks()) {
+        if (needsMpeg2Init(trackIdx)) { return true; }
+      }
+      return false;
+    }
+    if (M.getCodec(idx) != "MPEG2") { return false; }
+    const std::string init = M.getInit(idx);
+    // Look for the sequence extension: extension start code with extension ID 1
+    size_t pos = init.find(std::string("\000\000\001\265", 4));
+    return pos == std::string::npos || pos + 4 >= init.size() || ((uint8_t)init[pos + 4] >> 4) != 1;
+  }
+
+  /// Completes the init data of an MPEG-2 track from the sequence header and extension in the given frame, if present
+  /// An existing init (from CodecPrivate) is kept, and only gets the sequence extension appended
+  void InputEBML::setMpeg2Init(size_t idx, const char *data, size_t len) {
+    std::string init = Mpeg::getMPEG2Init(data, len);
+    if (!init.size()) { return; }
+    const std::string curInit = M.getInit(idx);
+    if (curInit.size()) {
+      // getMPEG2Init only adds a second start code for the sequence extension
+      size_t extPos = init.find(std::string("\000\000\001", 3), 3);
+      if (extPos == std::string::npos) { return; }
+      init = curInit + init.substr(extPos);
+    }
+    meta.setInit(idx, init);
+  }
+
+  /// Completes MPEG-2 init data from the given element, if it is a block. Returns true if it was a block.
+  /// Matroska does not require a CodecPrivate for MPEG-2, so take the headers from the stream instead
+  bool InputEBML::setMpeg2Init(const EBML::Element & E) {
+    const EBML::Element blockElem = (E.getID() == EBML::EID_BLOCKGROUP) ? E.findChild(EBML::EID_BLOCK) : E;
+    if (!blockElem || blockElem.getType() != EBML::ELEM_BLOCK) { return false; }
+    EBML::Block B(blockElem);
+    size_t idx = M.trackIDToIndex(B.getTrackNum(), getpid());
+    if (idx == INVALID_TRACK_ID || !needsMpeg2Init(idx)) { return true; }
+    for (uint64_t frameNo = 0; frameNo < B.getFrameCount(); ++frameNo) {
+      setMpeg2Init(idx, B.getFrameData(frameNo), B.getFrameSize(frameNo));
+    }
+    return true;
+  }
+
+  /// Reads ahead in a live stream to find missing MPEG-2 init data, then returns to the original position
+  void InputEBML::peekMpeg2Init() {
+    const uint64_t prevOffset = readBufferOffset, prevClusterBPos = lastClusterBPos;
+    const bool prevMinimal = readingMinimal, prevStandAlone = standAlone;
+    standAlone = true; // Prevents readElement from discarding the data we still need to return to
+    size_t blocks = 0;
+    while (blocks < 16 && needsMpeg2Init() && readElement()) {
+      if (setMpeg2Init(EBML::Element(readBuffer + readBufferOffset, readingMinimal))) { ++blocks; }
+    }
+    standAlone = prevStandAlone;
+    readingMinimal = prevMinimal;
+    lastClusterBPos = prevClusterBPos;
+    readBufferOffset = prevOffset;
+  }
+
   bool InputEBML::readExistingHeader(){
     if (!Input::readExistingHeader()) { return false; }
-    if (!M.inputLocalVars.isMember("version") || M.inputLocalVars["version"].asInt() < 2){
+    if (!M.inputLocalVars.isMember("version") || M.inputLocalVars["version"].asInt() < 3) {
       INFO_MSG("Header needs update, regenerating");
       return false;
     }
@@ -249,13 +312,17 @@ namespace Mist{
 
       if (E.getID() == EBML::EID_CLUSTER){
         // Live streams stop parsing the header as soon as the first Cluster is encountered
-        if (!needsLock()) { break; }
+        if (!needsLock()) {
+          peekMpeg2Init();
+          break;
+        }
         //Set progress counter for non-live inputs
         if (streamStatus && streamStatus.len > 1 && inFile.getSize()){
           streamStatus.mapped[1] = (255 * (readPos + readBufferOffset)) / inFile.getSize();
         }
       }
 
+      setMpeg2Init(E);
       parser.parseElement(E, lastClusterBPos, meta);
       parser.fillPacketData(meta);
     }
@@ -320,6 +387,7 @@ namespace Mist{
 
 
     firstRead = true;
+    readingMinimal = true;
     if (readPos > seekPos || seekPos > readPos + readBuffer.size() + 4*1024*1024){
       readBuffer.truncate(0);
       readBufferOffset = 0;

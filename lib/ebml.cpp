@@ -120,8 +120,8 @@ namespace EBML{
     case EID_SEGMENT: return "Segment";
     case EID_CLUSTER: return "Cluster";
     case EID_TIMECODE: return "Timecode";
-    case 0x20: return "BlockGroup";
-    case 0x21: return "Block";
+    case EID_BLOCKGROUP: return "BlockGroup";
+    case EID_BLOCK: return "Block";
     case EID_SIMPLEBLOCK: return "SimpleBlock";
     case 0x35A2: return "DiscardPadding";
     case EID_SEEKHEAD: return "SeekHead";
@@ -264,7 +264,7 @@ namespace EBML{
     case EID_TRACKENTRY:
     case EID_VIDEO:
     case EID_AUDIO:
-    case 0x20:
+    case EID_BLOCKGROUP:
     case EID_CUEPOINT:
     case EID_CUETRACKPOSITIONS:
     case 0x15B0:
@@ -349,7 +349,7 @@ namespace EBML{
     case 0x65C:
     case 0x33A4: return ELEM_BIN;
     case EID_SIMPLEBLOCK:
-    case 0x21: return ELEM_BLOCK;
+    case EID_BLOCK: return ELEM_BLOCK;
     case EID_DATEUTC: return ELEM_DATE;
     default: return ELEM_UNKNOWN;
     }

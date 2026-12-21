@@ -27,7 +27,7 @@ namespace EBML{
     ELEM_BLOCK
   };
 
-  enum ElementID{
+  enum ElementID {
     EID_EBML = 0x0A45DFA3,
     EID_EBMLVERSION = 0x286,
     EID_EBMLREADVERSION = 0x2F7,
@@ -66,6 +66,9 @@ namespace EBML{
     EID_INFO = 0x0549A966,
     EID_TRACKS = 0x0654AE6B,
     EID_SIMPLEBLOCK = 0x23,
+    EID_BLOCKGROUP = 0x20,
+    EID_BLOCK = 0x21,
+    EID_REFERENCEBLOCK = 0x7B,
     EID_SEEKHEAD = 0x014D9B74,
     EID_SEEK = 0xDBB,
     EID_SEEKID = 0x13AB,

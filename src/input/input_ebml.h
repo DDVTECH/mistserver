@@ -39,6 +39,10 @@ namespace Mist{
     void readTrack(const EBML::Element & E);
     void getNext(size_t idx = INVALID_TRACK_ID);
     void seek(uint64_t seekTime, size_t idx = INVALID_TRACK_ID);
+    bool needsMpeg2Init(size_t idx = INVALID_TRACK_ID) const;
+    void setMpeg2Init(size_t idx, const char *data, size_t len);
+    bool setMpeg2Init(const EBML::Element & E);
+    void peekMpeg2Init();
     bool readExistingHeader();
     void parseStreamHeader(){readHeader();}
     bool openStreamSource(){return true;}

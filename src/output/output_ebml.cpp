@@ -218,7 +218,8 @@ namespace Mist{
     }
 
     bool isKey = (M.getType(thisIdx) != "video") || M.hasEmbeddedFrames(thisIdx) || thisPacket.getFlag("keyframe");
-    EBML::sendSimpleBlock(myConn, thisData, thisDataLen, thisIdx + 1, thisTime, isKey, currentClusterTime);
+    // Matroska stores presentation times, so include the offset
+    EBML::sendSimpleBlock(myConn, thisData, thisDataLen, thisIdx + 1, thisTime + thisPacket.getInt("offset"), isKey, currentClusterTime);
   }
 
   std::string OutEBML::trackCodecID(size_t idx){
@@ -257,8 +258,9 @@ namespace Mist{
     bool readingMinimal = true;
     uint64_t needed = EBML::Element::needBytes(readBuffer, readBuffer.size(), readingMinimal);
     while (readBuffer.size() >= needed) {
-      // Make sure TrackEntry types are read whole
-      if (readingMinimal && EBML::Element(readBuffer).getID() == EBML::EID_TRACKENTRY) {
+      // Make sure TrackEntry and BlockGroup types are read whole
+      const uint32_t elemId = EBML::Element(readBuffer).getID();
+      if (readingMinimal && (elemId == EBML::EID_TRACKENTRY || elemId == EBML::EID_BLOCKGROUP)) {
         readingMinimal = false;
         needed = EBML::Element::needBytes(readBuffer, readBuffer.size(), readingMinimal);
         continue;

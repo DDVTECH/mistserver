@@ -31,8 +31,26 @@ namespace Mist{
     capa["codecs"]["video"].append("H264");
     capa["codecs"]["video"].append("H263");
     capa["codecs"]["video"].append("VP6");
+    capa["codecs"]["video"].append("VP6Alpha");
+    capa["codecs"]["video"].append("ScreenVideo1");
+    capa["codecs"]["video"].append("ScreenVideo2");
+    capa["codecs"]["video"].append("JPEG");
+    capa["codecs"]["video"].append("HEVC");
+    capa["codecs"]["video"].append("AV1");
+    capa["codecs"]["video"].append("VP8");
+    capa["codecs"]["video"].append("VP9");
     capa["codecs"]["audio"].append("AAC");
     capa["codecs"]["audio"].append("MP3");
+    capa["codecs"]["audio"].append("Nellymoser");
+    capa["codecs"]["audio"].append("Speex");
+    capa["codecs"]["audio"].append("PCM");
+    capa["codecs"]["audio"].append("ADPCM");
+    capa["codecs"]["audio"].append("ALAW");
+    capa["codecs"]["audio"].append("ULAW");
+    capa["codecs"]["audio"].append("opus");
+    capa["codecs"]["audio"].append("AC3");
+    capa["codecs"]["audio"].append("EAC-3");
+    capa["codecs"]["audio"].append("FLAC");
   }
 
   InputFLV::~InputFLV(){}
@@ -182,7 +200,7 @@ namespace Mist{
     thisPacket.genericFill(thisTime, tmpTag.offset(), thisIdx, tmpTag.getData(),
                            tmpTag.getDataLen(), lastBytePos, tmpTag.isKeyframe);
 
-    if (M.getCodec(idx) == "PCM" && M.getSize(idx) == 16){
+    if (M.getCodec(thisIdx) == "PCM" && M.getSize(thisIdx) == 16) {
       char *ptr = 0;
       size_t ptrSize = 0;
       thisPacket.getString("data", ptr, ptrSize);

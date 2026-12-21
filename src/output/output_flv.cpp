@@ -119,10 +119,22 @@ namespace Mist{
       }
     }
 
-    myConn.SendNow(FLV::Header, 13);
     std::set<size_t> selectedTracks;
     for (std::map<size_t, Comms::Users>::iterator it = userSelect.begin(); it != userSelect.end(); it++){
       selectedTracks.insert(it->first);
+    }
+    {
+      // Only announce the stream types we actually send; players otherwise wait (probe) for the
+      // missing one before starting playback.
+      char flvHeader[13];
+      memcpy(flvHeader, FLV::Header, 13);
+      bool hasAudio = false, hasVideo = false;
+      for (auto it = selectedTracks.begin(); it != selectedTracks.end(); ++it) {
+        if (M.getType(*it) == "audio") { hasAudio = true; }
+        if (M.getType(*it) == "video") { hasVideo = true; }
+      }
+      if (hasAudio || hasVideo) { flvHeader[4] = (hasAudio ? 0x04 : 0) | (hasVideo ? 0x01 : 0); }
+      myConn.SendNow(flvHeader, 13);
     }
     tag.DTSCMetaInit(M, selectedTracks);
     tag.tagTime(startTime());

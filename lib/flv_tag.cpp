@@ -3,7 +3,6 @@
 
 #include "flv_tag.h"
 
-#include "adts.h"
 #include "bitfields.h"
 #include "defines.h"
 #include "mp4_generic.h"
@@ -1230,6 +1229,7 @@ void FLV::Tag::toMeta(DTSC::Meta &meta, AMF::Object &amf_storage, size_t &reTrac
     return;
   }
 
+  if (needsInitData() && isInitData() && !getDataLen()) { return; }
   std::string codec = reTrack != INVALID_TRACK_ID ? meta.getCodec(reTrack) : "";
   if (data[0] == 0x08 && (codec == "" || codec != getAudioCodec() || (needsInitData() && isInitData()))){
     trkDta.type = "audio";
@@ -1243,15 +1243,17 @@ void FLV::Tag::toMeta(DTSC::Meta &meta, AMF::Object &amf_storage, size_t &reTrac
       case 0x8: trkDta.rate = 22050; break;
       case 0xC: trkDta.rate = 44100; break;
     }
-    if (amf_storage.getContentP("audiosamplerate")){
+
+    bool useAmf = getTrackID() == 2; // onMetaData only describes the default audio track here
+    if (useAmf && amf_storage.getContentP("audiosamplerate")) {
       trkDta.rate = amf_storage.getContentP("audiosamplerate")->NumValue();
     }
     trkDta.size = audiodata & 0x02 ? 16 : 8;
-    if (amf_storage.getContentP("audiosamplesize")){
+    if (useAmf && amf_storage.getContentP("audiosamplesize")) {
       trkDta.size = amf_storage.getContentP("audiosamplesize")->NumValue();
     }
     trkDta.channels = audiodata & 0x01 ? 2 : 1;
-    if (amf_storage.getContentP("stereo")){
+    if (useAmf && amf_storage.getContentP("stereo")) {
       trkDta.channels = amf_storage.getContentP("stereo")->NumValue() == 1 ? 2 : 1;
     }
     if (needsInitData() && isInitData()) { trkDta.init.assign(getData(), getDataLen()); }
@@ -1262,9 +1264,10 @@ void FLV::Tag::toMeta(DTSC::Meta &meta, AMF::Object &amf_storage, size_t &reTrac
   if (data[0] == 0x09 && ((needsInitData() && isInitData()) || !codec.size())){
     trkDta.type = "video";
     trkDta.codec = getVideoCodec();
-    if (amf_storage.getContentP("width")) { trkDta.width = amf_storage.getContentP("width")->NumValue(); }
-    if (amf_storage.getContentP("height")) { trkDta.height = amf_storage.getContentP("height")->NumValue(); }
-    if (amf_storage.getContentP("videoframerate")) {
+    bool useAmf = getTrackID() == 1; // onMetaData only describes the default video track here
+    if (useAmf && amf_storage.getContentP("width")) { trkDta.width = amf_storage.getContentP("width")->NumValue(); }
+    if (useAmf && amf_storage.getContentP("height")) { trkDta.height = amf_storage.getContentP("height")->NumValue(); }
+    if (useAmf && amf_storage.getContentP("videoframerate")) {
       if (amf_storage.getContentP("videoframerate")->NumValue()){
         trkDta.fpks = amf_storage.getContentP("videoframerate")->NumValue() * 1000.0;
       }else{

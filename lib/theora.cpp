@@ -57,7 +57,6 @@ namespace theora{
   bool isHeader(const char *newData, unsigned int length){
     if (length < 7){return false;}
     if (!(newData[0] & 0x80)){
-      FAIL_MSG("newdata != 0x80: %.2X", newData[0]);
       return false;
     }
     if (memcmp(newData + 1, "theora", 6) != 0){return false;}

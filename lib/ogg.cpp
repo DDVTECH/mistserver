@@ -119,7 +119,7 @@ namespace OGG{
     total += 27;
     // return false if the segment is not complete
     total += getPageSegments();
-    if (total >= len){return false;}
+    if (total > len) { return false; }
 
     newData.erase(0, getPageSegments() + 27);
     for (std::deque<unsigned int>::iterator it = segSizes.begin(); it != segSizes.end(); it++){
@@ -127,7 +127,7 @@ namespace OGG{
       newData.erase(0, *it);
     }
 
-    INFO_MSG("Erased %zu bytes from the input", len - newData.size());
+    VERYHIGH_MSG("Erased %zu bytes from the input", len - newData.size());
     return true;
   }
 
@@ -136,7 +136,10 @@ namespace OGG{
     int oriPos = ftell(inFile);
     // INFO_MSG("pos: %d", oriPos);
     if (!fread(data, 27, 1, inFile)){
+      // Check if we are at EOF before the seek
+      bool atEOF = feof(inFile);
       fseek(inFile, oriPos, SEEK_SET);
+      if (atEOF) return false;
       FAIL_MSG("failed to fread(data, 27, 1, inFile) @ pos %d", oriPos);
       return false;
     }
@@ -393,13 +396,9 @@ namespace OGG{
       int tempModes = vorbis::ilog(vorbisModes.size() - 1);
       int tempPacket = packet.get(tempModes);
       int curBlockFlag = vorbisModes[tempPacket].blockFlag;
-      curPCMSamples = (1 << blockSize[curBlockFlag]);
-      if (prevBlockFlag != -1){
-        if (curBlockFlag == prevBlockFlag){
-          curPCMSamples /= 2;
-        }else{
-          curPCMSamples -= (1 << blockSize[0]) / 4 + (1 << blockSize[1]) / 4;
-        }
+      // Vorbis I spec: the priming packet yields no samples, later ones yield prevBlock/4 + curBlock/4
+      if (prevBlockFlag != -1) {
+        curPCMSamples = (1 << blockSize[prevBlockFlag]) / 4 + (1 << blockSize[curBlockFlag]) / 4;
       }
       prevBlockFlag = curBlockFlag;
     }else{
@@ -445,7 +444,6 @@ namespace OGG{
       HIGH_MSG("!segments.size()");
       return;
     }
-    if (codec == OGG::VORBIS){firstSample = lastKeyFrame;}
     int temp = 0;
     long unsigned int checksum = 0; // reset checksum
     setCRCChecksum(0);
@@ -497,7 +495,7 @@ namespace OGG{
     }
     setGranulePosition(granules);
 
-    checksum = crc32(checksum, data, 22); // calculating the checksum over the first part of the page
+    checksum = crc32(checksum, data, 26); // RFC 3533: first 26 header bytes, checksum field is zeroed above
     checksum = crc32(checksum, &tableSize, 1); // calculating the checksum over the segment Table Size
     checksum = crc32(checksum, table, tableSize); // calculating the checksum over the segment Table
 
@@ -533,6 +531,9 @@ namespace OGG{
         setHeaderType(OGG::Plain); // not a continuation
       }
     }
+
+    // The next page's duration (see shouldSend) is measured from where this page ended, if a packet ended on it
+    if (codec == OGG::VORBIS && granules != -1) { firstSample = granules; }
 
     // done sending, assume start of new page.
     // inc. page num, write to header

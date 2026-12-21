@@ -9,8 +9,6 @@
 #include <mist/stream.h>
 #include <string>
 
-///\todo Whar be Opus support?
-
 namespace Mist{
 
   JSON::Value segment::toJSON(OGG::oggCodec myCodec){
@@ -71,17 +69,75 @@ namespace Mist{
     return true;
   }
 
-  ///\todo check if all trackID (tid) instances are replaced with bitstream serial numbers
+  /// Sets up the codec-specific parsing state in oggTracks for the given track index
+  void InputOGG::parseCodecState(size_t idx, OGG::Page & bosPage) {
+    if (memcmp(bosPage.getSegment(0) + 1, "theora", 6) == 0) {
+      theora::header tmpHead((char *)bosPage.getSegment(0), bosPage.getSegmentLen(0));
+      oggTracks[idx].codec = OGG::THEORA;
+      oggTracks[idx].msPerFrame = (double)(tmpHead.getFRD() * 1000) / (double)tmpHead.getFRN();
+      oggTracks[idx].KFGShift = tmpHead.getKFGShift(); // store KFGShift for granule calculations
+      return;
+    }
+    if (memcmp(bosPage.getSegment(0) + 1, "vorbis", 6) == 0) {
+      vorbis::header tmpHead((char *)bosPage.getSegment(0), bosPage.getSegmentLen(0));
+      oggTracks[idx].codec = OGG::VORBIS;
+      oggTracks[idx].msPerFrame = (double)1000.0f / tmpHead.getAudioSampleRate();
+      oggTracks[idx].channels = tmpHead.getAudioChannels();
+      oggTracks[idx].blockSize[0] = 1 << tmpHead.getBlockSize0();
+      oggTracks[idx].blockSize[1] = 1 << tmpHead.getBlockSize1();
+      return;
+    }
+    if (memcmp(bosPage.getSegment(0), "OpusHead", 8) == 0) {
+      oggTracks[idx].codec = OGG::OPUS;
+      return;
+    }
+  }
+
+  /// When the header was loaded from a cached DTSH file, readHeader() is skipped and
+  /// the codec-specific parsing state is never set up. So, let's reconstruct it here.
+  void InputOGG::postHeader() {
+    if (oggTracks.size() || !inFile) return;
+    fseek(inFile, 0, SEEK_SET);
+    OGG::Page myPage;
+    while (myPage.read(inFile)) {
+      size_t idx = M.trackIDToIndex(myPage.getBitstreamSerialNumber());
+      if (idx == INVALID_TRACK_ID) continue;
+      if (myPage.getHeaderType() & OGG::BeginOfStream) {
+        parseCodecState(idx, myPage);
+        continue;
+      }
+      bool readAllHeaders = true;
+      for (auto it : oggTracks) {
+        if (it.second.parsedHeaders) continue;
+        readAllHeaders = false;
+        break;
+      }
+      if (readAllHeaders) break;
+      if (!oggTracks.count(idx)) continue;
+      if (oggTracks[idx].codec != OGG::VORBIS) {
+        oggTracks[idx].parsedHeaders = true;
+        continue;
+      }
+      for (size_t i = 0; i < myPage.getAllSegments().size(); i++) {
+        vorbis::header tmpHead((char *)myPage.getSegment(i), myPage.getSegmentLen(i));
+        if (tmpHead.isHeader() && tmpHead.getHeaderType() == 5) {
+          oggTracks[idx].vModes = tmpHead.readModeDeque(oggTracks[idx].channels);
+          oggTracks[idx].parsedHeaders = true;
+        }
+      }
+    }
+    clearerr(inFile);
+    fseek(inFile, 0, SEEK_SET);
+  }
+
   void InputOGG::parseBeginOfStream(OGG::Page &bosPage){
-    // long long int tid = snum2tid.size() + 1;
+    // Track IDs are the bitstream serial numbers
     size_t tid = bosPage.getBitstreamSerialNumber();
     size_t idx = M.trackIDToIndex(tid, getpid());
     if (idx == INVALID_TRACK_ID){idx = meta.addTrack();}
+    parseCodecState(idx, bosPage);
     if (memcmp(bosPage.getSegment(0) + 1, "theora", 6) == 0){
       theora::header tmpHead((char *)bosPage.getSegment(0), bosPage.getSegmentLen(0));
-      oggTracks[idx].codec = OGG::THEORA;
-      oggTracks[idx].msPerFrame = (double)(tmpHead.getFRD() * 1000) / (double)tmpHead.getFRN(); // this should be: 1000/( tmpHead.getFRN()/ tmpHead.getFRD() )
-      oggTracks[idx].KFGShift = tmpHead.getKFGShift(); // store KFGShift for granule calculations
       meta.setType(idx, "video");
       meta.setCodec(idx, "theora");
       meta.setID(idx, tid);
@@ -94,17 +150,12 @@ namespace Mist{
         init.append(bosPage.getSegment(0), bosPage.getSegmentLen(0));
         meta.setInit(idx, init);
       }
-      INFO_MSG("Track with id %zu is %s", tid, M.getCodec(tid).c_str());
+      INFO_MSG("Track with Ogg serial number %zu is %s", tid, M.getCodec(idx).c_str());
     }
     if (memcmp(bosPage.getSegment(0) + 1, "vorbis", 6) == 0){
       vorbis::header tmpHead((char *)bosPage.getSegment(0), bosPage.getSegmentLen(0));
 
-      oggTracks[idx].codec = OGG::VORBIS;
-      oggTracks[idx].msPerFrame = (double)1000.0f / tmpHead.getAudioSampleRate();
-      oggTracks[idx].channels = tmpHead.getAudioChannels();
-      oggTracks[idx].blockSize[0] = 1 << tmpHead.getBlockSize0();
-      oggTracks[idx].blockSize[1] = 1 << tmpHead.getBlockSize1();
-      DEVEL_MSG("vorbis trackID: %zu msperFrame %f ", tid, oggTracks[idx].msPerFrame);
+      MEDIUM_MSG("vorbis trackID: %zu msperFrame %f ", tid, oggTracks[idx].msPerFrame);
       // Abusing .contBuffer for temporarily storing the idHeader
       bosPage.getSegment(0, oggTracks[idx].contBuffer);
 
@@ -113,17 +164,16 @@ namespace Mist{
       meta.setRate(idx, tmpHead.getAudioSampleRate());
       meta.setID(idx, tid);
       meta.setChannels(idx, tmpHead.getAudioChannels());
-      INFO_MSG("Track with id %zu is %s", tid, M.getCodec(idx).c_str());
+      INFO_MSG("Track with Ogg serial number %zu is %s", tid, M.getCodec(idx).c_str());
     }
     if (memcmp(bosPage.getSegment(0), "OpusHead", 8) == 0){
-      oggTracks[idx].codec = OGG::OPUS;
       meta.setType(idx, "audio");
       meta.setCodec(idx, "opus");
       meta.setRate(idx, 48000);
       meta.setID(idx, tid);
       meta.setInit(idx, bosPage.getSegment(0), bosPage.getSegmentLen(0));
       meta.setChannels(idx, M.getInit(idx)[9]);
-      INFO_MSG("Track with id %zu is %s", tid, M.getCodec(idx).c_str());
+      INFO_MSG("Track with Ogg serial number %zu is %s", tid, M.getCodec(idx).c_str());
     }
   }
 
@@ -136,7 +186,7 @@ namespace Mist{
       size_t idx = M.trackIDToIndex(tid, getpid());
       if (myPage.getHeaderType() & OGG::BeginOfStream){
         parseBeginOfStream(myPage);
-        INFO_MSG("Read BeginOfStream for track %zu", tid);
+        MEDIUM_MSG("Read BeginOfStream for track %zu", tid);
         continue; // Continue reading next pages
       }
 
@@ -148,13 +198,16 @@ namespace Mist{
         }
       }
       if (readAllHeaders){break;}
+      // Skip pages of unknown tracks, and of tracks whose headers have all been read already
+      if (idx == INVALID_TRACK_ID || (oggTracks.count(idx) && oggTracks[idx].parsedHeaders)) { continue; }
 
       // Parsing headers
       if (M.getCodec(idx) == "theora"){
         for (size_t i = 0; i < myPage.getAllSegments().size(); i++){
           size_t len = myPage.getSegmentLen(i);
           theora::header tmpHead((char *)myPage.getSegment(i), len);
-          if (!tmpHead.isHeader()){// not copying the header anymore, should this check isHeader?
+          // Theora header packets end their page, so header pages only contain header packets
+          if (!tmpHead.isHeader()) {
             Util::logExitReason(ER_FORMAT_SPECIFIC, "Reading header for '%s' failed: Theora header read failed", config->getString("input").c_str());
             return false;
           }
@@ -226,13 +279,17 @@ namespace Mist{
 
     for (std::map<size_t, OGG::oggTrack>::iterator it = oggTracks.begin(); it != oggTracks.end(); it++){
       fseek(inFile, 0, SEEK_SET);
-      INFO_MSG("Finding first data for track %zu", it->first);
+      MEDIUM_MSG("Finding first data for track %zu", it->first);
       position tmp = seekFirstData(it->first);
-      currentPositions.insert(tmp);
+      if (tmp.trackIdx != INVALID_TRACK_ID) { currentPositions.insert(tmp); }
     }
     getNext();
     while (thisPacket){
-      meta.update(thisPacket);
+      char *data;
+      size_t dataLen;
+      thisPacket.getString("data", data, dataLen);
+      meta.update(thisTime, thisPacket.getInt("offset"), thisIdx, dataLen, thisPacket.getInt("bpos"),
+                  thisPacket.getFlag("keyframe"), thisPacket.getData().size());
       getNext();
     }
     return true;
@@ -242,8 +299,10 @@ namespace Mist{
     fseek(inFile, 0, SEEK_SET);
     position res;
     res.time = 0;
-    res.trackID = idx;
+    res.trackIdx = idx;
     res.segmentNo = 0;
+    res.samples = 0;
+    res.prevBlock = 0;
     bool readSuccesfull = true;
     bool quitloop = false;
     while (!quitloop){
@@ -258,27 +317,32 @@ namespace Mist{
         quitloop = false;
         continue;
       }
-      if (oggTracks[idx].myPage.getHeaderType() != OGG::Plain){
+      // Data may start on the end-of-stream page, when a stream fits in a single page
+      if (oggTracks[idx].myPage.getHeaderType() & (OGG::BeginOfStream | OGG::Continued)) {
         quitloop = false;
         continue;
       }
-      if (oggTracks[idx].codec == OGG::OPUS){
-        if (std::string(oggTracks[idx].myPage.getSegment(0), 2) == "Op"){quitloop = false;}
-      }
-      if (oggTracks[idx].codec == OGG::VORBIS){
-        vorbis::header tmpHead((char *)oggTracks[idx].myPage.getSegment(0),
-                               oggTracks[idx].myPage.getSegmentLen(0));
-        if (tmpHead.isHeader()){quitloop = false;}
-      }
-      if (oggTracks[idx].codec == OGG::THEORA){
-        theora::header tmpHead((char *)oggTracks[idx].myPage.getSegment(0),
-                               oggTracks[idx].myPage.getSegmentLen(0));
-        if (tmpHead.isHeader()){quitloop = false;}
+      // Keep searching while the page still contains header packets
+      switch (oggTracks[idx].codec) {
+        case OGG::OPUS:
+          if (std::string(oggTracks[idx].myPage.getSegment(0), 2) == "Op") { quitloop = false; }
+          break;
+        case OGG::VORBIS: {
+          vorbis::header tmpHead((char *)oggTracks[idx].myPage.getSegment(0), oggTracks[idx].myPage.getSegmentLen(0));
+          if (tmpHead.isHeader()) { quitloop = false; }
+          break;
+        }
+        case OGG::THEORA: {
+          theora::header tmpHead((char *)oggTracks[idx].myPage.getSegment(0), oggTracks[idx].myPage.getSegmentLen(0));
+          if (tmpHead.isHeader()) { quitloop = false; }
+          break;
+        }
+        default: break;
       }
     }
-    INFO_MSG("seek first bytepos: %" PRIu64 " tid: %zu oggTracks[idx].myPage.getHeaderType(): %d ",
-             res.bytepos, idx, oggTracks[idx].myPage.getHeaderType());
-    if (!readSuccesfull){res.trackID = 0;}
+    MEDIUM_MSG("seek first bytepos: %" PRIu64 " tid: %zu oggTracks[idx].myPage.getHeaderType(): %d ", res.bytepos, idx,
+               oggTracks[idx].myPage.getHeaderType());
+    if (!readSuccesfull) { res.trackIdx = INVALID_TRACK_ID; }
     return res;
   }
 
@@ -290,8 +354,9 @@ namespace Mist{
     bool lastCompleteSegment = false;
     position curPos = *currentPositions.begin();
     currentPositions.erase(currentPositions.begin());
+    thisIdx = curPos.trackIdx;
     segment thisSegment;
-    thisSegment.tid = curPos.trackID;
+    thisSegment.tid = M.getID(curPos.trackIdx);
     thisSegment.time = curPos.time;
     thisSegment.bytepos = curPos.bytepos + curPos.segmentNo;
     size_t oldSegNo = curPos.segmentNo;
@@ -301,13 +366,14 @@ namespace Mist{
     thisSegment.parts.push_back(
         std::string(curPage.getSegment(curPos.segmentNo), curPage.getSegmentLen(curPos.segmentNo)));
     bool readFullPacket = false;
+    size_t trackSerial = M.getID(curPos.trackIdx);
     if (curPos.segmentNo == curPage.getAllSegments().size() - 1){
       OGG::Page tmpPage;
       uint64_t bPos;
       while (!readFullPacket){
         bPos = ftell(inFile); //<-- :(
         if (!tmpPage.read(inFile)){break;}
-        if (tmpPage.getBitstreamSerialNumber() != thisSegment.tid){continue;}
+        if (tmpPage.getBitstreamSerialNumber() != trackSerial) { continue; }
         curPos.bytepos = bPos;
         curPos.segmentNo = 0;
         if (tmpPage.getHeaderType() == OGG::Continued){
@@ -322,53 +388,60 @@ namespace Mist{
     }else{
       curPos.segmentNo++;
 
-      if ((oggTracks[curPos.trackID].codec == OGG::THEORA || oggTracks[curPos.trackID].codec == OGG::VORBIS) &&
+      if ((oggTracks[curPos.trackIdx].codec == OGG::THEORA || oggTracks[curPos.trackIdx].codec == OGG::VORBIS) &&
           curPage.getGranulePosition() != (0xFFFFFFFFFFFFFFFFull) &&
-          curPos.segmentNo == curPage.getAllSegments().size() -
-                                  1){// if the next segment is the last one on the page, the (theora) granule
-                                       // should be used to sync the time for the current segment
+          curPos.segmentNo == curPage.getAllSegments().size() - 1) { // if the next segment is the last one on the page, the (theora) granule
+                                                                     // should be used to sync the time for the current segment
         OGG::Page tmpPage;
-        while (tmpPage.read(inFile) && tmpPage.getBitstreamSerialNumber() != thisSegment.tid){}
-        if ((tmpPage.getBitstreamSerialNumber() == thisSegment.tid) && tmpPage.getHeaderType() == OGG::Continued){
+        while (tmpPage.read(inFile) && tmpPage.getBitstreamSerialNumber() != trackSerial) {}
+        if ((tmpPage.getBitstreamSerialNumber() == trackSerial) && tmpPage.getHeaderType() == OGG::Continued) {
           lastCompleteSegment = true; // this segment should be used to sync time using granule
         }
       }
       readFullPacket = true;
     }
-    std::string tmpStr = thisSegment.toJSON(oggTracks[curPos.trackID].codec).toNetPacked();
+    std::string tmpStr = thisSegment.toJSON(oggTracks[curPos.trackIdx].codec).toNetPacked();
     thisPacket.reInit(tmpStr.data(), tmpStr.size());
 
-    if (oggTracks[curPos.trackID].codec == OGG::VORBIS){
+    if (oggTracks[curPos.trackIdx].codec == OGG::VORBIS) {
       size_t blockSize = 0;
       Utils::bitstreamLSBF packet;
       packet.append((char *)curPage.getSegment(oldSegNo), curPage.getSegmentLen(oldSegNo));
       if (!packet.get(1)){
         // Read index first
-        size_t vModeIndex = packet.get(vorbis::ilog(oggTracks[curPos.trackID].vModes.size() - 1));
-        blockSize =
-            oggTracks[curPos.trackID].blockSize[oggTracks[curPos.trackID].vModes[vModeIndex].blockFlag]; // almost
-                                                                                                         // readable.
+        size_t vModeIndex = packet.get(vorbis::ilog(oggTracks[curPos.trackIdx].vModes.size() - 1));
+        blockSize = oggTracks[curPos.trackIdx].blockSize[oggTracks[curPos.trackIdx].vModes[vModeIndex].blockFlag]; // almost
+                                                                                                                   // readable.
       }else{
         WARN_MSG("Packet type != 0");
       }
-      curPos.time += oggTracks[curPos.trackID].msPerFrame * (blockSize / oggTracks[curPos.trackID].channels);
-    }else if (oggTracks[curPos.trackID].codec == OGG::THEORA){
-      if (lastCompleteSegment == true && curPage.getGranulePosition() != (0xFFFFFFFFFFFFFFFFull)){// this segment should be used to sync time using granule
-        uint64_t parseGranuleUpper = curPage.getGranulePosition() >> oggTracks[curPos.trackID].KFGShift;
-        uint64_t parseGranuleLower(curPage.getGranulePosition() &
-                                   ((1 << oggTracks[curPos.trackID].KFGShift) - 1));
-        thisSegment.time = oggTracks[curPos.trackID].msPerFrame * (parseGranuleUpper + parseGranuleLower - 1);
-        curPos.time = thisSegment.time;
-        std::string tmpStr = thisSegment.toJSON(oggTracks[curPos.trackID].codec).toNetPacked();
-        thisPacket.reInit(tmpStr.data(), tmpStr.size());
-        //  INFO_MSG("thisTime: %d", thisPacket.getTime());
+      // Count decoded samples instead of adding a duration per packet: rounding each packet to
+      // whole milliseconds drifts over time, and a vorbis packet's duration depends on the block
+      // size of the previous packet as well
+      if (blockSize) {
+        if (curPos.prevBlock) { curPos.samples += curPos.prevBlock / 4 + blockSize / 4; }
+        curPos.prevBlock = blockSize;
       }
-      curPos.time += oggTracks[curPos.trackID].msPerFrame;
-    }else if (oggTracks[curPos.trackID].codec == OGG::OPUS){
+      uint64_t rate = M.getRate(curPos.trackIdx);
+      curPos.time = rate ? (curPos.samples * 1000 / rate) : (uint64_t)(curPos.samples * oggTracks[curPos.trackIdx].msPerFrame);
+      // The priming packet yields no samples; start the next one at 1ms since outputs drop a second packet at time 0
+      if (!curPos.time && curPos.prevBlock) { curPos.time = 1; }
+    } else if (oggTracks[curPos.trackIdx].codec == OGG::THEORA) {
+      if (lastCompleteSegment == true && curPage.getGranulePosition() != (0xFFFFFFFFFFFFFFFFull)){// this segment should be used to sync time using granule
+        uint64_t parseGranuleUpper = curPage.getGranulePosition() >> oggTracks[curPos.trackIdx].KFGShift;
+        uint64_t parseGranuleLower(curPage.getGranulePosition() & ((1 << oggTracks[curPos.trackIdx].KFGShift) - 1));
+        thisSegment.time = oggTracks[curPos.trackIdx].msPerFrame * (parseGranuleUpper + parseGranuleLower - 1);
+        curPos.time = thisSegment.time;
+        std::string tmpStr = thisSegment.toJSON(oggTracks[curPos.trackIdx].codec).toNetPacked();
+        thisPacket.reInit(tmpStr.data(), tmpStr.size());
+      }
+      curPos.time += oggTracks[curPos.trackIdx].msPerFrame;
+    } else if (oggTracks[curPos.trackIdx].codec == OGG::OPUS) {
       if (thisSegment.parts.size()){
         curPos.time += Opus::Opus_getDuration(thisSegment.parts.front().data());
       }
     }
+    thisTime = thisPacket.getTime();
     if (readFullPacket){currentPositions.insert(curPos);}
   }// getnext()
 
@@ -410,11 +483,18 @@ namespace Mist{
     MEDIUM_MSG("Seeking to %" PRIu64 "ms", seekTime);
 
     // for every track
+    std::set<size_t> seekTracks;
     for (std::map<size_t, Comms::Users>::iterator it = userSelect.begin(); it != userSelect.end(); it++){
+      seekTracks.insert(it->first);
+    }
+    // In convert mode (and other modes without userSelect), fall back to all valid tracks
+    if (!seekTracks.size()) { seekTracks = M.getValidTracks(); }
+    for (auto it = seekTracks.begin(); it != seekTracks.end(); ++it) {
       // find first keyframe before keyframe with ms > seektime
       position tmpPos;
-      tmpPos.trackID = it->first;
-      DTSC::Keys keys(M.keys(it->first));
+      tmpPos.trackIdx = *it;
+      tmpPos.prevBlock = 0;
+      DTSC::Keys keys(M.keys(*it));
       tmpPos.time = keys.getTime(keys.getFirstValid());
       tmpPos.bytepos = keys.getBpos(keys.getFirstValid());
       for (size_t i = keys.getFirstValid(); i < keys.getEndValid(); ++i){
@@ -425,8 +505,8 @@ namespace Mist{
           tmpPos.bytepos = keys.getBpos(i);
         }
       }
-      INFO_MSG("Found %" PRIu64 "ms for track %zu at %" PRIu64 " bytepos %" PRIu64, seekTime,
-               it->first, tmpPos.time, tmpPos.bytepos);
+      tmpPos.samples = M.getRate(*it) ? (tmpPos.time * M.getRate(*it) / 1000) : 0;
+      MEDIUM_MSG("Found %" PRIu64 "ms for track %zu at %" PRIu64 " bytepos %" PRIu64, seekTime, *it, tmpPos.time, tmpPos.bytepos);
       int backChrs = std::min((uint64_t)280, tmpPos.bytepos - 1);
       fseek(inFile, tmpPos.bytepos - backChrs, SEEK_SET);
       char buffer[300];
@@ -436,13 +516,12 @@ namespace Mist{
         loc = (char *)memrchr(buffer, 'O', (loc - buffer) - 1); // seek reverse
       }
       if (!loc){
-        INFO_MSG("Unable to find a page boundary starting @ %" PRIu64 ", track %zu", tmpPos.bytepos, it->first);
+        INFO_MSG("Unable to find a page boundary starting @ %" PRIu64 ", track %zu", tmpPos.bytepos, *it);
         continue;
       }
       tmpPos.segmentNo = backChrs - (loc - buffer);
       tmpPos.bytepos -= tmpPos.segmentNo;
-      INFO_MSG("Track %zu, segment %" PRIu64 " found at bytepos %" PRIu64, it->first, tmpPos.segmentNo,
-               tmpPos.bytepos);
+      MEDIUM_MSG("Track %zu, segment %" PRIu64 " found at bytepos %" PRIu64, *it, tmpPos.segmentNo, tmpPos.bytepos);
 
       currentPositions.insert(tmpPos);
     }

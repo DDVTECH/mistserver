@@ -123,7 +123,7 @@ namespace Mist{
         }
         output.push_back(initData.substr(index, len)); // add data to output deque
         index += len;
-        INFO_MSG("init data len[%d]: %d ", i, len);
+        MEDIUM_MSG("init data len[%d]: %d ", i, len);
       }
     }
 
@@ -143,7 +143,7 @@ namespace Mist{
         std::string tempStr = initData[it->first][0];
         theora::header tempHead((char *)tempStr.c_str(), 42);
         pageBuffer[it->first].split = tempHead.getKFGShift();
-        INFO_MSG("got theora KFG shift: %d", pageBuffer[it->first].split); // looks OK.
+        MEDIUM_MSG("got theora KFG shift: %d", pageBuffer[it->first].split); // looks OK.
       }else if (M.getCodec(it->first) == "vorbis"){
         parseInit(M.getInit(it->first), initData[it->first]);
         pageBuffer[it->first].codec = OGG::VORBIS;

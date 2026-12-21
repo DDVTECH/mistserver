@@ -27,12 +27,14 @@ namespace Mist{
     bool operator<(const position &rhs) const{
       if (time < rhs.time){return true;}
       if (time > rhs.time){return false;}
-      return trackID < rhs.trackID;
+      return trackIdx < rhs.trackIdx;
     }
-    uint64_t trackID;
+    uint64_t trackIdx;
     uint64_t time;
     uint64_t bytepos;
     uint64_t segmentNo;
+    uint64_t samples;
+    uint64_t prevBlock;
   };
 
   class InputOGG : public Input{
@@ -50,6 +52,8 @@ namespace Mist{
     void seek(uint64_t seekTime, size_t idx = INVALID_TRACK_ID);
 
     void parseBeginOfStream(OGG::Page &bosPage);
+    void parseCodecState(size_t idx, OGG::Page & bosPage);
+    void postHeader();
     std::set<position> currentPositions;
     FILE *inFile;
     std::map<size_t, OGG::oggTrack> oggTracks; // this remembers all metadata for every track

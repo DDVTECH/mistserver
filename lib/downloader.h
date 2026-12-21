@@ -57,35 +57,36 @@ namespace HTTP{
     const Socket::Connection &getSocket() const;
     void clean();
     void setSocket(Socket::Connection * socketPtr);
-    uint32_t retryCount, dataTimeout;
+    uint32_t retryCount{5};
+    uint32_t dataTimeout{5};
     bool isProxied() const;
     const HTTP::URL &lastURL();
 
   private:
-    bool isComplete;
+    bool isComplete{false};
     std::map<std::string, std::string> extraHeaders; ///< Holds extra headers to sent with request
     std::string connectedHost;                       ///< Currently connected host name
-    uint32_t connectedPort;                          ///< Currently connected port number
+    uint32_t connectedPort{0}; ///< Currently connected port number
     Parser H;                                        ///< HTTP parser for downloader
     Socket::Connection S;                            ///< TCP socket for downloader
-    Socket::Connection * sPtr;                       ///< TCP socket override, when wanting to use an external socket
-    bool ssl;                                        ///< True if ssl is currently in use.
+    Socket::Connection *sPtr{0}; ///< TCP socket override, when wanting to use an external socket
+    bool ssl{false}; ///< True if ssl is currently in use.
     std::string authStr;      ///< Most recently seen WWW-Authenticate request
     std::string proxyAuthStr; ///< Most recently seen Proxy-Authenticate request
-    bool proxied;             ///< True if proxy server is configured.
+    bool proxied{false}; ///< True if proxy server is configured.
     HTTP::URL proxyUrl;       ///< Set to the URL of the configured proxy.
-    size_t nbLoop;
-    bool nbBlocking;
+    size_t nbLoop{0};
+    bool nbBlocking{false};
     HTTP::URL nbLink;
-    uint8_t nbMaxRecursiveDepth;
-    uint64_t nbReqTime;
-    uint64_t nbLastOff;
+    uint8_t nbMaxRecursiveDepth{0};
+    uint64_t nbReqTime{0};
+    uint64_t nbLastOff{0};
 
     // For event-looped downloading
     void continueEventLooped();
-    Event::Loop *evLoop;
-    int evSockNo;
-    size_t evTimerNo;
+    Event::Loop *evLoop{0};
+    int evSockNo{-1};
+    size_t evTimerNo{-1UL};
     std::function<void()> evSuccess;
     std::function<void()> evFailure;
     std::function<size_t()> evResumePos;

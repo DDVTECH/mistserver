@@ -1380,7 +1380,7 @@ namespace Mist {
       }
     }
     if (Util::printDebugLevel >= DLVL_INFO) {
-      if (audMultiMap.size()) {
+      if (vidMultiMap.size()) {
         JSON::Value mapping;
         for (const auto & it : vidMultiMap) { mapping[std::to_string(it.first)] = it.second; }
         INFO_MSG("%zu video tracks: E-RTMP mapping: %s", vidTracks.size(), mapping.toString().c_str());

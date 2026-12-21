@@ -11,15 +11,6 @@ static const std::string emptyString;
 namespace HTTP{
 
   Downloader::Downloader(){
-    evLoop = 0;
-    nbBlocking = false;
-    resetEventVars();
-    connectedPort = 0;
-    dataTimeout = 5;
-    retryCount = 5;
-    ssl = false;
-    proxied = false;
-    sPtr = 0;
     char *p = getenv("http_proxy");
     if (p){
       proxyUrl = HTTP::URL(p);

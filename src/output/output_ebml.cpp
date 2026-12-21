@@ -376,9 +376,8 @@ namespace Mist{
     EBML::sendElemStr(myConn, EBML::EID_LANGUAGE, M.getLang(idx).size() ? M.getLang(idx) : "und");
     EBML::sendElemUInt(myConn, EBML::EID_FLAGLACING, 0);
     if (codec == "ALAW" || codec == "ULAW"){
-      std::string init =
-          RIFF::fmt::generate(((codec == "ALAW") ? 6 : 7), M.getChannels(idx), M.getRate(idx),
-                              M.getBps(idx), M.getChannels(idx) * (M.getSize(idx) << 3), M.getSize(idx));
+      std::string init = RIFF::fmt::generate((codec == "ALAW") ? 6 : 7, M.getChannels(idx), M.getRate(idx),
+                                             M.getBps(idx), M.getChannels(idx) * M.getSize(idx) / 8, M.getSize(idx));
       EBML::sendElemStr(myConn, EBML::EID_CODECPRIVATE, init.substr(8));
     }else{
       if (M.getInit(idx).size()){

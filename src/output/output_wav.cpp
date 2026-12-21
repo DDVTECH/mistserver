@@ -93,9 +93,9 @@ namespace Mist{
     if (codec == "PCM"){fmt = 1;}
     if (codec == "FLOAT"){fmt = 3;}
     if (codec == "MP3"){fmt = 85;}
-    myConn.SendNow(RIFF::fmt::generate(
-        fmt, M.getChannels(mainTrack), M.getRate(mainTrack), M.getBps(mainTrack),
-        M.getChannels(mainTrack) * (M.getSize(mainTrack) << 3), M.getSize(mainTrack)));
+    myConn.SendNow(RIFF::fmt::generate(fmt, M.getChannels(mainTrack), M.getRate(mainTrack), M.getBps(mainTrack),
+                                       (codec == "MP3") ? 1 : M.getChannels(mainTrack) * M.getSize(mainTrack) / 8,
+                                       M.getSize(mainTrack)));
     // Send sample count per channel
     if (fmt != 1){// Not required for PCM
       if (!M.getLive()){

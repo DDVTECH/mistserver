@@ -56,6 +56,12 @@ bool FLV::is_header(const char *header){
   return true;
 }// FLV::is_header
 
+/// Tells regular H.263 (8) from Sorenson (2) by the 3 bits after the temporal reference; 128x96 Sorenson is ambiguous.
+uint8_t FLV::h263CodecID(const char *d, size_t len) {
+  bool regular = len > 4 && !d[0] && !d[1] && (d[2] & 0xFC) == 0x80 && (d[3] & 0x03) == 0x02 && !(d[4] & 0x80);
+  return regular ? 8 : 2;
+}
+
 /// Helper function that can quickly skip through a file looking for a particular tag type
 bool FLV::seekToTagType(FILE *f, uint8_t t){
   long long startPos = Util::ftell(f);
@@ -114,6 +120,7 @@ bool FLV::Tag::needsInitData() {
       switch (data[11] & 0x0F) {
         case 2: return true; break; // H263 requires init data
         case 7: return true; break; // AVC requires init data
+        case 8: return true; break; // H263 (non-standard codec ID used by ffmpeg)
         default: return false; break; // other formats do not
       }
       break;
@@ -217,6 +224,7 @@ const char *FLV::Tag::getVideoCodec() const {
     if (fourcc == "av01") { return "AV1"; }
     if (fourcc == "avc1") { return "H264"; }
     if (fourcc == "hvc1") { return "HEVC"; }
+    if (fourcc == "s263") { return "H263"; }
     if (fourcc == "vp08") { return "VP8"; }
     if (fourcc == "vp09") { return "VP9"; }
     return "unknown";
@@ -229,6 +237,7 @@ const char *FLV::Tag::getVideoCodec() const {
   case 5: return "VP6Alpha";
   case 6: return "ScreenVideo2";
   case 7: return "H264";
+  case 8: return "H263";
   default: return "unknown";
   }
 }
@@ -579,7 +588,7 @@ bool FLV::Tag::DTSCLoader(DTSC::Packet &packData, const DTSC::Meta &M, size_t id
     if (codec == "VP6Alpha"){data[11] |= 5;}
     if (codec == "VP6"){data[11] |= 4;}
     if (codec == "ScreenVideo1"){data[11] |= 3;}
-    if (codec == "H263"){data[11] |= 2;}
+    if (codec == "H263") { data[11] |= h263CodecID(tmpData, tmpLen); }
     if (codec == "JPEG"){data[11] |= 1;}
     if (packData.getFlag("keyframe")){
       data[11] |= 0x10;

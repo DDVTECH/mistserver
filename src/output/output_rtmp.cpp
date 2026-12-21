@@ -1105,7 +1105,7 @@ namespace Mist {
           }
         }
         if (codec == "H263") {
-          dataheader[0] = 2; // codec ID 2 = H263
+          dataheader[0] = FLV::h263CodecID(tmpData, data_len); // codec ID 2 = Sorenson H263, 8 = regular H263
         }
       }
       // Set upper nibble (frame type): 1 = key frame, 2 = inter frame

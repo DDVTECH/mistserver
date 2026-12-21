@@ -23,6 +23,7 @@ namespace FLV{
   // functions
   bool check_header(char *header); ///< Checks a FLV Header for validness.
   bool is_header(const char *header);    ///< Checks the first 3 bytes for the string "FLV".
+  uint8_t h263CodecID(const char *d, size_t len); ///< Returns 8 for regular H.263, 2 for Sorenson H.263.
 
   /// Helper function that can quickly skip through a file looking for a particular tag type
   bool seekToTagType(FILE *f, uint8_t type);

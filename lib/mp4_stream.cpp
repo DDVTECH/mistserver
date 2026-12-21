@@ -219,6 +219,15 @@ namespace MP4{
         vidHeight = vEntryBox.getHeight();
       }
     }
+    if (sType == "s263" || sType == "h263") {
+      codec = "H263";
+      isCompatible = true;
+      MP4::VisualSampleEntry & vEntryBox = (MP4::VisualSampleEntry &)sEntryBox;
+      if (!vidWidth) {
+        vidWidth = vEntryBox.getWidth();
+        vidHeight = vEntryBox.getHeight();
+      }
+    }
     if (sType == "mp4a" || sType == "aac " || sType == "ac-3" || sType == "Opus") {
       MP4::AudioSampleEntry &aEntryBox = (MP4::AudioSampleEntry &)sEntryBox;
       audRate = aEntryBox.getSampleRate();

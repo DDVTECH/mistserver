@@ -61,41 +61,31 @@ namespace Mist{
     meta.reInit(streamName);
     // parse ismv header
     fseek(inFile, 0, SEEK_SET);
-    // Skip mandatory ftyp box
-    MP4::skipBox(inFile);
-
+    // Moov box comes before all fragments
+    while (MP4::readBoxType(inFile) != "moov") {
+      if (!MP4::skipBox(inFile)) {
+        Util::logExitReason(ER_FORMAT_SPECIFIC, "Header read for '%s' failed: no moov", config->getString("input").c_str());
+        return false;
+      }
+    }
     MP4::MOOV moovBox;
     moovBox.read(inFile);
     parseMoov(moovBox);
 
+    // Keys point at the moof holding their first sample; times are in ms, from each track's timescale
     std::map<size_t, uint64_t> duration;
-
-    uint64_t lastBytePos = 0;
-    uint64_t curBytePos = ftell(inFile);
-    // parse fragments form here
-
-    size_t tId;
-    std::vector<MP4::trunSampleInformation> trunSamples;
-
-    while (readMoofSkipMdat(tId, trunSamples) && !feof(inFile)){
-      if (!duration.count(tId)){duration[tId] = 0;}
-      for (std::vector<MP4::trunSampleInformation>::iterator it = trunSamples.begin();
-           it != trunSamples.end(); it++){
-        bool first = (it == trunSamples.begin());
-
-        int64_t offsetConv = 0;
-        if (M.getType(tId) == "video"){offsetConv = it->sampleOffset / 10000;}
-
-        if (first){
-          lastBytePos = curBytePos;
-        }else{
-          ++lastBytePos;
-        }
-
-        meta.update(duration[tId] / 10000, offsetConv, tId, it->sampleSize, lastBytePos, first);
-        duration[tId] += it->sampleDuration;
+    std::deque<fragSample> samples;
+    uint64_t moofPos;
+    while (readFragment(samples, moofPos)) {
+      for (const fragSample & s : samples) {
+        if (s.trackIdx == INVALID_TRACK_ID) { continue; }
+        uint64_t scale = timeScale[s.trackIdx];
+        // The decode time in tfdt is exact, where summed (rounded) sample durations may drift
+        if (s.hasDecodeTime) { duration[s.trackIdx] = s.decodeTime; }
+        bool key = M.getType(s.trackIdx) != "video" || s.flaggedKey;
+        meta.update(duration[s.trackIdx] * 1000 / scale, s.offset * 1000 / (int64_t)scale, s.trackIdx, s.size, moofPos, key);
+        duration[s.trackIdx] += s.duration;
       }
-      curBytePos = ftell(inFile);
     }
     return true;
   }
@@ -112,9 +102,8 @@ namespace Mist{
     dataPointer.allocate(thisPos.size);
     fread(dataPointer, thisPos.size, 1, inFile);
 
-    thisPacket.genericFill(thisPos.time / 10000, thisPos.offset / 10000, thisPos.trackId,
-                           dataPointer, thisPos.size, 0, thisPos.isKeyFrame);
-    thisTime = thisPos.time/1000;
+    thisPacket.genericFill(thisPos.time, thisPos.offset, M.getID(thisPos.trackId), dataPointer, thisPos.size, 0, thisPos.isKeyFrame);
+    thisTime = thisPos.time;
     thisIdx = thisPos.trackId;
 
     if (buffered.size() < 2 * (idx == INVALID_TRACK_ID ? M.getValidTracks().size() : 1)){
@@ -163,6 +152,9 @@ namespace Mist{
       meta.setID(tNumber, it->getChild<MP4::TKHD>().getTrackID());
 
       MP4::MDIA mdia = it->getChild<MP4::MDIA>();
+      // Smooth Streaming uses 10MHz, but any timescale is allowed
+      timeScale[tNumber] = mdia.getChild<MP4::MDHD>().getTimeScale();
+      if (!timeScale[tNumber]) { timeScale[tNumber] = 10000000; }
 
       MP4::HDLR hdlr = mdia.getChild<MP4::HDLR>();
       if (hdlr.getHandlerType() == "soun"){meta.setType(tNumber, "audio");}
@@ -189,85 +181,124 @@ namespace Mist{
     }
   }
 
-  bool InputISMV::readMoofSkipMdat(size_t &tId, std::vector<MP4::trunSampleInformation> &trunSamples){
-    tId = INVALID_TRACK_ID;
-    trunSamples.clear();
-
-    MP4::MOOF moof;
-    moof.read(inFile);
-
-    if (feof(inFile)){
-      Util::logExitReason(ER_CLEAN_EOF, "Reached EOF");
-      return false;
+  /// Reads the next moof box from the current file position, skipping any other boxes (such as
+  /// the mdat of the previous fragment), and lists its samples with their absolute file positions.
+  bool InputISMV::readFragment(std::deque<fragSample> & samples, uint64_t & moofPos) {
+    samples.clear();
+    while (MP4::readBoxType(inFile) != "moof") {
+      if (!MP4::skipBox(inFile)) { return false; }
     }
+    moofPos = ftell(inFile);
+    MP4::MOOF moof;
+    if (!moof.read(inFile)) { return false; }
 
-    MP4::TRAF trafBox = moof.getChild<MP4::TRAF>();
-    for (size_t j = 0; j < trafBox.getContentCount(); j++){
-      if (trafBox.getContent(j).isType("trun")){
-        MP4::TRUN trunBox = (MP4::TRUN &)trafBox.getContent(j);
-        for (size_t i = 0; i < trunBox.getSampleInformationCount(); i++){
-          trunSamples.push_back(trunBox.getSampleInformation(i));
+    // Without data offsets, sample data follows in the mdat right after the moof
+    uint64_t dataPos = ftell(inFile) + 8;
+    bool firstTraf = true;
+    bool noDur = false, noSize = false;
+    std::deque<MP4::TRAF> trafs = moof.getChildren<MP4::TRAF>();
+    for (MP4::TRAF & traf : trafs) {
+      MP4::TFHD tfhd = traf.getChild<MP4::TFHD>();
+      uint32_t tfhdFlags = tfhd.getFlags();
+      size_t idx = M.trackIDToIndex(tfhd.getTrackID(), getpid());
+      // Data offsets are relative to the moof, unless given explicitly or continuing after the previous track fragment
+      uint64_t base = dataPos;
+      if (tfhdFlags & MP4::tfhdBaseOffset) {
+        base = tfhd.getBaseDataOffset();
+      } else if ((tfhdFlags & MP4::tfhdBaseIsMoof) || firstTraf) {
+        base = moofPos;
+      }
+      firstTraf = false;
+      MP4::TFDT tfdt = traf.getChild<MP4::TFDT>();
+      bool hasTfdt = tfdt.isType("tfdt");
+      bool firstRun = true;
+      bool firstSample = true;
+      for (size_t j = 0; j < traf.getContentCount(); j++) {
+        if (!traf.getContent(j).isType("trun")) { continue; }
+        MP4::TRUN trun = (MP4::TRUN &)traf.getContent(j);
+        uint32_t trunFlags = trun.getFlags();
+        if (!(trunFlags & MP4::trunsampleDuration) && !(tfhdFlags & MP4::tfhdSampleDura)) { noDur = true; }
+        if (!(trunFlags & MP4::trunsampleSize) && !(tfhdFlags & MP4::tfhdSampleSize)) { noSize = true; }
+        if (trunFlags & MP4::trundataOffset) {
+          dataPos = base + (int32_t)trun.getDataOffset();
+        } else if (firstRun && (tfhdFlags & MP4::tfhdBaseOffset)) {
+          dataPos = base;
+        }
+        firstRun = false;
+        for (size_t i = 0; i < trun.getSampleInformationCount(); i++) {
+          MP4::trunSampleInformation info = trun.getSampleInformation(i, &tfhd);
+          fragSample s;
+          s.trackIdx = idx;
+          s.position = dataPos;
+          s.size = info.sampleSize;
+          s.duration = info.sampleDuration;
+          s.offset = (trunFlags & MP4::trunsampleOffsets) ? (int32_t)info.sampleOffset : 0;
+          // Without sample flags, each track fragment is assumed to start with a sync sample
+          bool hasFlags = (trunFlags & MP4::trunsampleFlags) || (!i && (trunFlags & MP4::trunfirstSampleFlags)) ||
+            (tfhdFlags & MP4::tfhdSampleFlag);
+          s.flaggedKey = hasFlags ? !(info.sampleFlags & MP4::noKeySample) : firstSample;
+          s.hasDecodeTime = firstSample && hasTfdt;
+          s.decodeTime = s.hasDecodeTime ? tfdt.getBaseMediaDecodeTime() : 0;
+          firstSample = false;
+          samples.push_back(s);
+          dataPos += info.sampleSize;
         }
       }
-      if (trafBox.getContent(j).isType("tfhd")){
-        tId = M.trackIDToIndex(((MP4::TFHD &)trafBox.getContent(j)).getTrackID(), getpid());
-      }
     }
-
-    MP4::skipBox(inFile);
-    if (feof(inFile)){
-      Util::logExitReason(ER_CLEAN_EOF, "Reached EOF");
-      return false;
-    }
+    if (noDur) { WARN_MSG("Could not get sample duration from TRUN, TFHD or TREX box(es)!"); }
+    if (noSize) { WARN_MSG("Could not get sample size from TRUN, TFHD or TREX box(es)!"); }
     return true;
   }
 
+  /// Buffers the samples of a key: from its first sample in the moof at the key's position, until
+  /// all of its parts are buffered, continuing into the next fragments if needed. Times and offsets
+  /// come from the metadata, so they match the header exactly.
   void InputISMV::bufferFragmentData(size_t trackId, uint32_t keyNum){
-    INFO_MSG("Bpos seek for %zu/%" PRIu32, trackId, keyNum);
     if (trackId == INVALID_TRACK_ID){return;}
     DTSC::Keys keys(M.keys(trackId));
-    INFO_MSG("Key %" PRIu32 " / %zu", keyNum, keys.getEndValid());
     if (keyNum >= keys.getEndValid()){return;}
-    uint64_t currentPosition = keys.getBpos(keyNum);
-    uint64_t currentTime = keys.getTime(keyNum) * 10000;
-    INFO_MSG("Bpos seek to %" PRIu64, currentPosition);
-    fseek(inFile, currentPosition, SEEK_SET);
+    DTSC::Parts parts(M.parts(trackId));
+    uint64_t moofPos = keys.getBpos(keyNum);
+    // Keys starting in the same fragment share its position: skip the ones before this key
+    size_t skipKeys = 0;
+    for (uint32_t k = keyNum; k > keys.getFirstValid() && keys.getBpos(k - 1) == moofPos; --k) { ++skipKeys; }
+    // Find the key samples the same way readHeader() does: the first sample of a track always starts a key
+    bool video = M.getType(trackId) == "video";
+    bool firstOfTrack = moofPos == keys.getBpos(keys.getFirstValid());
+    size_t part = keys.getFirstPart(keyNum);
+    size_t partsLeft = keys.getParts(keyNum);
+    uint64_t time = keys.getTime(keyNum);
+    bool started = false;
 
-    MP4::MOOF moofBox;
-    moofBox.read(inFile);
-
-    MP4::TRAF trafBox = moofBox.getChild<MP4::TRAF>();
-
-    MP4::TRUN trunBox;
-    MP4::UUID_SampleEncryption uuidBox;
-    for (unsigned int j = 0; j < trafBox.getContentCount(); j++){
-      if (trafBox.getContent(j).isType("trun")){trunBox = (MP4::TRUN &)trafBox.getContent(j);}
-      if (trafBox.getContent(j).isType("tfhd")){
-        if (M.getID(trackId) != ((MP4::TFHD &)trafBox.getContent(j)).getTrackID()){
-          Util::logExitReason(ER_FORMAT_SPECIFIC, "Trackids do not match");
-          return;
+    fseek(inFile, moofPos, SEEK_SET);
+    std::deque<fragSample> samples;
+    uint64_t fragPos;
+    while (partsLeft && readFragment(samples, fragPos)) {
+      for (const fragSample & s : samples) {
+        if (s.trackIdx != trackId) { continue; }
+        if (!started) {
+          bool isKey = firstOfTrack || !video || s.flaggedKey;
+          firstOfTrack = false;
+          if (!isKey) { continue; }
+          if (skipKeys) {
+            --skipKeys;
+            continue;
+          }
+          started = true;
         }
+        seekPos myPos;
+        myPos.position = s.position;
+        myPos.trackId = trackId;
+        myPos.time = time;
+        myPos.duration = parts.getDuration(part);
+        myPos.size = s.size;
+        myPos.offset = parts.getOffset(part);
+        myPos.isKeyFrame = (partsLeft == keys.getParts(keyNum));
+        buffered.insert(myPos);
+        time += parts.getDuration(part);
+        ++part;
+        if (!--partsLeft) { break; }
       }
-    }
-
-    currentPosition = ftell(inFile) + 8;
-    for (unsigned int i = 0; i < trunBox.getSampleInformationCount(); i++){
-      seekPos myPos;
-      myPos.position = currentPosition;
-      myPos.trackId = trackId;
-      myPos.time = currentTime;
-      myPos.duration = trunBox.getSampleInformation(i).sampleDuration;
-      myPos.size = trunBox.getSampleInformation(i).sampleSize;
-      if (trunBox.getFlags() & MP4::trunsampleOffsets){
-        unsigned int offsetConv = trunBox.getSampleInformation(i).sampleOffset;
-        myPos.offset = *(int *)&offsetConv;
-      }else{
-        myPos.offset = 0;
-      }
-      myPos.isKeyFrame = (i == 0);
-      currentTime += trunBox.getSampleInformation(i).sampleDuration;
-      currentPosition += trunBox.getSampleInformation(i).sampleSize;
-      buffered.insert(myPos);
     }
   }
 }// namespace Mist

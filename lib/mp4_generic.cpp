@@ -129,10 +129,6 @@ namespace MP4{
 
   trunSampleInformation TRUN::getSampleInformation(uint32_t no, TFHD * tfhd, TREX * trex) const{
     trunSampleInformation ret;
-    ret.sampleDuration = 0;
-    ret.sampleSize = 0;
-    ret.sampleFlags = 0;
-    ret.sampleOffset = 0;
     if (getSampleInformationCount() < no + 1){return ret;}
     uint32_t flags = getFlags();
     uint32_t sampInfoSize = 0;

@@ -1,9 +1,12 @@
 #include "input.h"
+
 #include <mist/dtsc.h>
 #include <mist/mp4.h>
+#include <mist/mp4_dash.h>
 #include <mist/mp4_encryption.h>
 #include <mist/mp4_generic.h>
 #include <mist/util.h>
+
 #include <set>
 
 namespace Mist{
@@ -22,6 +25,18 @@ namespace Mist{
     std::string iVec;
   };
 
+  /// Sample of a movie fragment, at its absolute position in the file
+  struct fragSample {
+      size_t trackIdx;
+      uint64_t position;
+      uint64_t size;
+      uint64_t duration;
+      int64_t offset;
+      bool flaggedKey;
+      bool hasDecodeTime;
+      uint64_t decodeTime;
+  };
+
   class InputISMV : public Input{
   public:
     InputISMV(Util::Config *cfg);
@@ -37,11 +52,12 @@ namespace Mist{
     FILE *inFile;
 
     void parseMoov(MP4::MOOV &moovBox);
-    bool readMoofSkipMdat(size_t &tId, std::vector<MP4::trunSampleInformation> &trunSamples);
+    bool readFragment(std::deque<fragSample> & samples, uint64_t & moofPos);
 
     void bufferFragmentData(size_t trackId, uint32_t keyNum);
     std::set<seekPos> buffered;
     std::map<size_t, uint32_t> lastKeyNum;
+    std::map<size_t, uint64_t> timeScale;
 
     Util::ResizeablePointer dataPointer;
   };

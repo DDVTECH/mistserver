@@ -87,10 +87,10 @@ namespace MP4{
 
 
   struct trunSampleInformation {
-    uint32_t sampleDuration;
-    uint32_t sampleSize;
-    uint32_t sampleFlags;
-    uint32_t sampleOffset;
+      uint32_t sampleDuration{};
+      uint32_t sampleSize{};
+      uint32_t sampleFlags{};
+      uint32_t sampleOffset{};
   };
   enum trunflags{
     trundataOffset = 0x00000001,

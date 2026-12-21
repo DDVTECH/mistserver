@@ -7,6 +7,7 @@
 #include "bitfields.h"
 #include "config.h"
 #include "defines.h"
+#include "flac.h"
 #include "h264.h"
 #include "h265.h"
 #include "langcodes.h"
@@ -2434,11 +2435,16 @@ namespace DTSC{
         setChannels(trackIdx, 2);
       }
     }
-    if (codec == "FLAC") {
-      if (initLen >= 13) {
-        setRate(trackIdx, Bit::btoh24(init + 10) >> 4);
-        setChannels(trackIdx, ((init[12] & 0x0e) >> 1) + 1);
-        setSize(trackIdx, ((init[12] & 0x01) << 4) + ((init[13] & 0xf0) >> 4) + 1);
+    if (codec == "FLAC" && initLen) {
+      // Store init as the Matroska A_FLAC CodecPrivate: "fLaC" followed by all metadata blocks
+      std::string flacInit = FLAC::streamHeader(std::string(init, initLen));
+      if (flacInit != std::string(init, initLen)) { return setInit(trackIdx, flacInit); }
+      // STREAMINFO is always the first metadata block
+      if (initLen >= 8 + 34) {
+        const char *streamInfo = init + 8;
+        setRate(trackIdx, Bit::btoh24(streamInfo + 10) >> 4);
+        setChannels(trackIdx, ((streamInfo[12] & 0x0e) >> 1) + 1);
+        setSize(trackIdx, ((streamInfo[12] & 0x01) << 4) + ((streamInfo[13] & 0xf0) >> 4) + 1);
       }
     }
     if (codec == "HEVC") {

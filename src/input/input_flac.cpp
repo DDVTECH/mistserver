@@ -200,7 +200,7 @@ namespace Mist{
         }
 
         sampleRate = ((metaTmp[10] << 12) | (metaTmp[11] << 4) | ((metaTmp[12] & 0xf0) >> 4));
-        WARN_MSG("setting samplerate: %zu", sampleRate);
+        HIGH_MSG("setting samplerate: %zu", sampleRate);
 
         channels = ((metaTmp[12] & 0xe) >> 1) + 1;
         HIGH_MSG("setting channels:  %zu", channels);
@@ -253,7 +253,7 @@ namespace Mist{
       if (!feof(inFile)){
         flacBuffer += tmp;
       }else{
-        WARN_MSG("End, process remaining buffer data: %zu bytes", flacBuffer.size());
+        HIGH_MSG("End, process remaining buffer data: %zu bytes", flacBuffer.size());
         stopFilling = true;
         break;
       }
@@ -303,7 +303,15 @@ namespace Mist{
         int skip = FLAC::utfBytes(*(a + 4));
         prev_header_size = skip + 4;
 
-        if (checksum::crc8(0, start + pos, prev_header_size) == *(a + prev_header_size)){
+        // Optional blocksize/samplerate fields at the end of the frame header
+        uint8_t bsCode = (a[2] & 0xF0) >> 4;
+        uint8_t srCode = a[2] & 0x0F;
+        if (bsCode == 6) { prev_header_size += 1; }
+        if (bsCode == 7) { prev_header_size += 2; }
+        if (srCode == 12) { prev_header_size += 1; }
+        if (srCode == 13 || srCode == 14) { prev_header_size += 2; }
+
+        if (pos + prev_header_size < flacBuffer.size() && checksum::crc8(0, start + pos, prev_header_size) == *(a + prev_header_size)) {
           // checksum pass, valid frame found
           if (((utfv + 1 != FLAC::utfVal(a + 4))) &&
               (utfv != 0)){// TODO: this check works only if framenumbers are used in the header
@@ -312,7 +320,9 @@ namespace Mist{
           }else{
             //            FLAC_Frame f(start);
             FLAC::Frame f(start);
-            if (sampleRate != 0 && f.rate() != sampleRate){
+            // Only check sample rate if it's explicitly set in the frame header.
+            // 0 means "get from STREAMINFO", 1-3 mean "stored at end of header" (not parsed here).
+            if (sampleRate != 0 && f.rate() > 3 && f.rate() != sampleRate) {
               FAIL_MSG("samplerate from frame header: %d, sampleRate from file header: %zu", f.rate(), sampleRate);
               thisPacket.null();
               return;
@@ -362,6 +372,7 @@ namespace Mist{
   void InputFLAC::seek(uint64_t seekTime, size_t idx){
     if (inFile == stdin) { return; }
     uint64_t mainTrack = M.mainTrack();
+    tNum = mainTrack;
     blockSize = M.inputLocalVars["blockSize"].asInt();
     sampleRate = meta.getRate(mainTrack);
 

@@ -34,7 +34,7 @@ namespace Mist{
   }
 
   void OutFLAC::sendHeader(){
-    myConn.SendNow(M.getInit(M.mainTrack()));
+    myConn.SendNow(M.getInit(getMainSelectedTrack()));
     sentHeader = true;
   }
 

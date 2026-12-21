@@ -1,12 +1,12 @@
 #pragma once
+#include <cstdint>
 #include <ostream>
-#include <sstream>
 #include <string>
-#include <unistd.h> //for stat
-#include "util.h"
+#include <unistd.h>
 
 namespace FLAC{
   bool is_header(const char *header); ///< Checks the first 4 bytes for the string "flaC".
+  std::string streamHeader(const std::string & init); ///< Turns init data into a full "fLaC" header
   size_t utfBytes(char p);            // UTF encoding byte size
   uint32_t utfVal(char *p);           // UTF encoding value
 

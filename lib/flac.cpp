@@ -1,7 +1,9 @@
+#include "flac.h"
+
 #include "bitfields.h"
 #include "defines.h"
 #include "encode.h"
-#include "flac.h"
+
 #include <sstream>
 
 namespace FLAC{
@@ -15,6 +17,20 @@ namespace FLAC{
     if (header[3] != 'C') return false;
     return true;
   }// FLAC::is_header
+
+  /// Returns the init data as a complete FLAC stream header: "fLaC" followed by the metadata blocks.
+  /// The init may be raw STREAMINFO, a metadata block header + STREAMINFO, or already a full header.
+  std::string streamHeader(const std::string & init) {
+    if (init.size() >= 4 && is_header(init.data())) { return init; }
+    std::string ret("fLaC", 4);
+    bool hasBlockHeader = init.size() >= 38 && (init[0] & 0x7F) == 0 && Bit::btoh24(init.data() + 1) == 34;
+    if (!hasBlockHeader) {
+      char blockHeader[4] = {(char)0x80, 0, 0, 0};
+      Bit::htob24(blockHeader + 1, init.size());
+      ret.append(blockHeader, 4);
+    }
+    return ret + init;
+  }
 
   size_t utfBytes(char p){
     if ((p & 0x80) == 0x00){return 1;}

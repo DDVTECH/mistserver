@@ -682,6 +682,28 @@ inline bool string_compare(const char *a, const char *b, const size_t len){
 void Socket::Buffer::append(const char *newdata, const unsigned int newdatasize){
   uint32_t i = 0;
   while (i < newdatasize){
+    // Splitters can straddle two blocks: finish it in the previous block, so bytesToSplit finds it
+    if (splitter.size() > 1 && data.size()) {
+
+      // Blocks too short to hold the start of a splitter joins the block before it
+      if (data.size() > 1 && data[0].size() < splitter.size() - 1 &&
+          (data[1].size() < splitter.size() ||
+           !string_compare(data[1].data() + data[1].size() - splitter.size(), splitter.data(), splitter.size()))) {
+        data[1].append(data[0]);
+        data.pop_front();
+      }
+      std::string & prev = data.front();
+      for (size_t n = 1; n < splitter.size() && n <= newdatasize - i; ++n) {
+        size_t have = splitter.size() - n;
+        if (prev.size() >= have && string_compare(prev.data() + prev.size() - have, splitter.data(), have) &&
+            string_compare(newdata + i, splitter.data() + have, n)) {
+          prev.append(newdata + i, n);
+          i += n;
+          break;
+        }
+      }
+      if (i >= newdatasize) { break; }
+    }
     uint32_t j = 0;
     if (!splitter.size()){
       if (newdatasize - i > BUFFER_BLOCKSIZE){
@@ -2673,8 +2695,8 @@ bool Socket::UDPConnection::equals(const Socket::Address & remote, const Socket:
 Socket::UDPConnection::operator bool() const{return sock != -1;}
 
 // Sets socket family type (to IPV4 or IPV6) (AF_INET=2, AF_INET6=10)
-void Socket::UDPConnection::setSocketFamily(int AF_TYPE){\
-  INFO_MSG("Switching UDP socket from %s to %s", addrFam(family), addrFam(AF_TYPE));
+void Socket::UDPConnection::setSocketFamily(int AF_TYPE) {
+  HIGH_MSG("Switching UDP socket from %s to %s", addrFam(family), addrFam(AF_TYPE));
   family = AF_TYPE;
 }
 
@@ -2796,7 +2818,9 @@ bool Socket::UDPConnection::setDestination(const Socket::Address & addr) {
   // UDP sockets can on-the-fly switch between IPv4/IPv6 if necessary
   if (family != addr.family()) {
     if (ignoreSendErrors){return false;}
-    WARN_MSG("Switching UDP socket from %s to %s", addrFam(family), addrFam(addr.family()));
+    // Leaving an unspecified family is expected, only a switch between real families is notable
+    DEBUG_MSG(family == AF_UNSPEC ? DLVL_HIGH : DLVL_WARN, "Switching UDP socket from %s to %s", addrFam(family),
+              addrFam(addr.family()));
     close();
     family = addr.family();
     sock = socket(family, SOCK_DGRAM, 0);

@@ -1,5 +1,6 @@
 #include "av1.h"
 
+#include "bitstream.h"
 #include "defines.h"
 
 #include <sstream>
@@ -84,6 +85,47 @@ namespace AV1 {
     }
     // All other cases, false.
     return false;
+  }
+
+  bool OBU::isSequenceHeader() {
+    return *this && ((p[0] & 0x78) >> 3) == 1;
+  }
+
+  bool OBU::getResolution(size_t & width, size_t & height) {
+    if (!isSequenceHeader() || l <= hdr_size) { return false; }
+    Utils::bitstream bs;
+    bs.append(p + hdr_size, pl_size);
+    bs.skip(4);
+    if (bs.get(1)) {
+      bs.skip(5);
+    } else {
+      bool decoderModel = false;
+      size_t delayBits = 0;
+      if (bs.get(1)) {
+        bs.skip(64);
+        if (bs.get(1)) { bs.getUExpGolomb(); }
+        decoderModel = bs.get(1);
+        if (decoderModel) {
+          delayBits = bs.get(5) + 1;
+          bs.skip(42);
+        }
+      }
+      bool displayDelay = bs.get(1);
+      size_t opCount = bs.get(5) + 1;
+      for (size_t i = 0; i < opCount; ++i) {
+        bs.skip(12);
+        if (bs.get(5) > 7) { bs.skip(1); }
+        if (decoderModel && bs.get(1)) { bs.skip(delayBits * 2 + 1); }
+        if (displayDelay && bs.get(1)) { bs.skip(4); }
+      }
+    }
+    if (bs.size() < 8) { return false; }
+    size_t widthBits = bs.get(4) + 1;
+    size_t heightBits = bs.get(4) + 1;
+    if (bs.size() < widthBits + heightBits) { return false; }
+    width = bs.get(widthBits) + 1;
+    height = bs.get(heightBits) + 1;
+    return true;
   }
 
   std::string OBU::getType() {

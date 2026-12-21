@@ -15,6 +15,8 @@ namespace AV1 {
       std::string getType();
       std::string toString();
       bool isKeyframe();
+      bool isSequenceHeader();
+      bool getResolution(size_t & width, size_t & height);
       size_t getSize() { return l; }
       size_t getPayloadSize() { return pl_size; }
       size_t getHeaderSize() { return hdr_size; }

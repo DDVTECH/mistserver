@@ -42,6 +42,7 @@ namespace Mist{
     std::string trackCodecID(size_t idx);
     uint64_t currentClusterTime{0};
     uint64_t newClusterTime{0};
+
     // VoD-only
     void calcVodSizes();
     uint64_t segmentSize{0xFFFFFFFFFFFFFFFFull}; ///< size of complete segment contents (excl. header)

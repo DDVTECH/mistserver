@@ -83,17 +83,25 @@ namespace Comms{
     if (dataAccX.getEndPos() <= prevCount) { dataAccX.setEndPos(idx); }
   }
 
-  uint8_t Comms::getStatus() const{return status.uint(index);}
+  uint8_t Comms::getStatus() const {
+    return status ? status.uint(index) : 0;
+  }
   uint8_t Comms::getStatus(size_t idx) const{return (master ? status.uint(idx) : 0);}
-  void Comms::setStatus(uint8_t _status){status.set(_status, index);}
+  void Comms::setStatus(uint8_t _status) {
+    if (status) status.set(_status, index);
+  }
   void Comms::setStatus(uint8_t _status, size_t idx){
     if (!master){return;}
     status.set(_status, idx);
   }
 
-  uint32_t Comms::getPid() const{return pid.uint(index);}
+  uint32_t Comms::getPid() const {
+    return pid ? pid.uint(index) : 0;
+  }
   uint32_t Comms::getPid(size_t idx) const{return (master ? pid.uint(idx) : 0);}
-  void Comms::setPid(uint32_t _pid){pid.set(_pid, index);}
+  void Comms::setPid(uint32_t _pid) {
+    if (pid) pid.set(_pid, index);
+  }
   void Comms::setPid(uint32_t _pid, size_t idx){
     if (!master){return;}
     pid.set(_pid, idx);
@@ -303,23 +311,29 @@ namespace Comms{
     master = true;
   }
 
-  uint32_t Users::getTrack() const{return track.uint(index);}
-  uint32_t Users::getTrack(size_t idx) const{return (master ? track.uint(idx) : 0);}
-  void Users::setTrack(uint32_t _track){track.set(_track, index);}
-  void Users::setTrack(uint32_t _track, size_t idx){
-    if (!master){return;}
-    track.set(_track, idx);
+  uint32_t Users::getTrack() const {
+    return track ? track.uint(index) : 0;
+  }
+  uint32_t Users::getTrack(size_t idx) const {
+    return master ? track.uint(idx) : 0;
+  }
+  void Users::setTrack(uint32_t _track) {
+    if (track) track.set(_track, index);
+  }
+  void Users::setTrack(uint32_t _track, size_t idx) {
+    if (master) track.set(_track, idx);
   }
 
-  size_t Users::getKeyNum() const{return keyNum.uint(index);}
+  size_t Users::getKeyNum() const {
+    return keyNum ? keyNum.uint(index) : 0;
+  }
   size_t Users::getKeyNum(size_t idx) const{return (master ? keyNum.uint(idx) : 0);}
-  void Users::setKeyNum(size_t _keyNum){keyNum.set(_keyNum, index);}
-  void Users::setKeyNum(size_t _keyNum, size_t idx){
-    if (!master){return;}
-    keyNum.set(_keyNum, idx);
+  void Users::setKeyNum(size_t _keyNum) {
+    if (keyNum) keyNum.set(_keyNum, index);
   }
-
-
+  void Users::setKeyNum(size_t _keyNum, size_t idx) {
+    if (master) keyNum.set(_keyNum, idx);
+  }
 
   void Connections::reload(const std::string & sessId, bool _master, bool reIssue){
     // Open SEM_SESSION

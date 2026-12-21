@@ -1,15 +1,18 @@
+#include "input_v4l2.h"
+
 #include <mist/defines.h>
 #include <mist/stream.h>
-#include <sys/stat.h>
-#include <sys/types.h>
+
+#include <cerrno>
 #include <dirent.h>
-#include <unistd.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <stdio.h>
 #include <fcntl.h>
 #include <sstream>
-#include "input_v4l2.h"
+#include <stdio.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 namespace Mist{
   inputVideo4Linux::inputVideo4Linux(Util::Config *cfg) : Input(cfg){
@@ -21,6 +24,9 @@ namespace Mist{
     capa["source_help"] = "V4L2 source to ingest, see the possible sources field for the recognized inputs.";
     capa["always_match"] = capa["source_match"];
     capa["priority"] = 10;
+    capa["codecs"]["video"].append("JPEG");
+    capa["codecs"]["video"].append("YUYV");
+    capa["codecs"]["video"].append("UYVY");
     width = 0;
     height = 0;
     fpsDenominator = 0;
@@ -58,6 +64,19 @@ namespace Mist{
     option["help"] = "(string) Output device capabilities for given device in JSON format, then exit";
     option["value"].append("");
     config->addOption("getcapa", option);
+
+    option.null();
+    option["long"] = "duration";
+    option["arg"] = "integer";
+    option["short"] = "d";
+    option["help"] = "Stop capturing after this many seconds (0 = until stopped)";
+    option["value"].append(0);
+    config->addOption("duration", option);
+    capa["optional"]["duration"]["name"] = "Duration";
+    capa["optional"]["duration"]["help"] = "Stop capturing after this many seconds. Captures until stopped if 0.";
+    capa["optional"]["duration"]["option"] = "--duration";
+    capa["optional"]["duration"]["type"] = "uint";
+    capa["optional"]["duration"]["default"] = 0;
   }
 
   /// @brief Writes a JSON list of connected video inputs to stdout
@@ -176,7 +195,7 @@ namespace Mist{
     std::string input = getInput(config->getString("input"));
 
     // Open file descriptor to the requested device
-    INFO_MSG("Opening video device %s", input.c_str());
+    MEDIUM_MSG("Opening video device %s", input.c_str());
     fd = open(input.c_str() ,O_RDWR);
     if(fd < 0){
       FAIL_MSG("Failed to open device %s, aborting", config->getString("input").c_str());
@@ -391,6 +410,7 @@ namespace Mist{
       close(fd);
       return false;
     }
+    captureStart = Util::bootMS();
 
     // Create video track
     // Note: pixFmtStr is not always identical to "codec", but it is for all currently-supported raw formats at least
@@ -443,21 +463,7 @@ namespace Mist{
         break;
       }
 
-      // Enqueue an empty buffer to the driver's incoming queue
-      if(ioctl(fd, VIDIOC_QBUF, &bufferinfo) < 0){
-        ERROR_MSG("Could not enqueue buffer, aborting");
-        return;
-      }
-      // Dequeue the filled buffer from the drivers outgoing queue
-      if(ioctl(fd, VIDIOC_DQBUF, &bufferinfo) < 0){
-        ERROR_MSG("Could not dequeue the buffer, aborting");
-        return;
-      }
-      if (!bufferinfo.bytesused){
-        Util::logExitReason(ER_CLEAN_EOF, "no more data");
-        break;
-      }
-      INSANE_MSG("Buffer has %f KBytes of data", (double)bufferinfo.bytesused / 1024);
+      if (!captureFrame()) break;
       thisIdx = tNumber;
       thisTime = Util::bootMS() - timeOffset;
       bufferLivePacket(thisTime, 0, tNumber, buffer, bufferinfo.bytesused, 0, true);
@@ -483,6 +489,42 @@ namespace Mist{
         statTimer = Util::bootSecs();
       }
     }
+  }
+
+  /// Captures the next frame into the mapped buffer. Returns false when capturing should stop.
+  bool inputVideo4Linux::captureFrame() {
+    if (!config->is_active) return false;
+    uint64_t duration = config->getInteger("duration");
+    if (duration && Util::bootMS() - captureStart >= duration * 1000) {
+      Util::logExitReason(ER_CLEAN_EOF, "reached requested duration of %" PRIu64 " seconds", duration);
+      return false;
+    }
+    // Enqueue an empty buffer to the driver's incoming queue
+    if (ioctl(fd, VIDIOC_QBUF, &bufferinfo) < 0) {
+      ERROR_MSG("Could not enqueue buffer, aborting");
+      return false;
+    }
+    // Dequeue the filled buffer from the driver's outgoing queue, retrying if interrupted by a signal
+    while (ioctl(fd, VIDIOC_DQBUF, &bufferinfo) < 0) {
+      if (errno == EINTR && config->is_active) continue;
+      if (errno != EINTR) ERROR_MSG("Could not dequeue the buffer, aborting");
+      return false;
+    }
+    if (!bufferinfo.bytesused) {
+      Util::logExitReason(ER_CLEAN_EOF, "no more data");
+      return false;
+    }
+    INSANE_MSG("Buffer has %f KBytes of data", (double)bufferinfo.bytesused / 1024);
+    return true;
+  }
+
+  /// Conversion mode where we capture frames until stopped or the requested duration has passed
+  void inputVideo4Linux::getNext(size_t idx) {
+    thisPacket.null();
+    if (!captureFrame()) return;
+    thisIdx = tNumber;
+    thisTime = Util::bootMS() - captureStart;
+    thisPacket.genericFill(thisTime, 0, tNumber, buffer, bufferinfo.bytesused, 0, true);
   }
 
   void inputVideo4Linux::closeStreamSource(){

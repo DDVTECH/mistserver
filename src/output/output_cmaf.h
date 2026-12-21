@@ -38,7 +38,6 @@ namespace Mist{
     virtual void respondHTTP(const HTTP::Parser & req, bool headersOnly);
     virtual bool onFinish();
     void sendNext();
-    void sendHeader(){};
     bool isReadyForPlay();
 
   protected:
@@ -99,13 +98,11 @@ namespace Mist{
     // For CMAF push out
     void startPushOut();
     void pushNext();
-
     uint32_t crc;
     HTTP::URL pushUrl;
     std::map<size_t, CMAFPushTrack> pushTracks;
     void setupTrackObject(size_t idx);
     bool waitForNextKey(uint64_t maxWait = 15000);
-    // End CMAF push out
   };
 }// namespace Mist
 

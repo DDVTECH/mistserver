@@ -62,16 +62,12 @@ namespace Mist{
     capa["codecs"]["audio"].append("AC3");
     capa["codecs"]["audio"].append("MP3");
     capa["codecs"]["audio"].append("opus");
-    capa["codecs"]["meta"].append("subtitle");
+    capa["codecs"]["subtitle"].append("subtitle");
     readPos = 0;
     nextBox = 0;
   }
 
   bool InputMP4::checkArguments(){
-    if (config->getString("input") == "-"){
-      Util::logExitReason(ER_FORMAT_SPECIFIC, "Input from stdin not yet supported");
-      return false;
-    }
     if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
         Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in memory loader mode not supported");
@@ -83,14 +79,17 @@ namespace Mist{
   }
 
   bool InputMP4::preRun(){
+    std::string inputPath = config->getString("input");
     // open File
-    inFile.open(config->getString("input"));
+    inFile.open(inputPath);
     if (!inFile){
       Util::logExitReason(ER_READ_START_FAILURE, "Could not open URL or contains no data");
       return false;
     }
     if (!inFile.isSeekable()){
-      Util::logExitReason(ER_READ_START_FAILURE, "MP4 input only supports seekable data sources, for now, and this source is not seekable: %s", config->getString("input").c_str());
+      Util::logExitReason(ER_READ_START_FAILURE,
+                          "MP4 input only supports seekable data sources, for now, and this source is not seekable: %s",
+                          inputPath.c_str());
       return false;
     }
     return true;

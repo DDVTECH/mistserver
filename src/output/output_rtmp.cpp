@@ -105,12 +105,29 @@ namespace Mist {
     didReceiveDeleteStream = false;
     maxbps = config->getInteger("maxkbps") * 128;
     conn.Received().splitter.clear();
-    //Switch realtime tracking system to mode where it never skips ahead, but only changes playback speed
+    // Switch realtime tracking system to mode where it never skips ahead, but only changes playback speed
     maxSkipAhead = 0;
+
+    // With a target but no stream name, stdin carries either DTSC or an RTMP connection
+    if (dtscReader) {
+      Socket::Buffer & dtscData = dtscReader.Received();
+      while (!dtscData.available(2) && dtscReader && config->is_active) { dtscReader.spool(); }
+      if (config->getString("target") == "-") {
+        if (dtscData.copy(2) == "DT") {
+          onFail("Cannot write RTMP to stdout; please set a valid rtmp:// target", true);
+          return;
+        }
+        if (dtscData.size()) { conn.Received().prepend(dtscData.remove(dtscData.bytes())); }
+        dtscReader.close();
+      }
+    }
+
+    // Push to the target, or handshake with the RTMP connection over stdin
     if (config->getString("target").size() && config->getString("target") != "-") {
       if (targetParams.count("replace_audio") && targetParams["replace_audio"].size()) {
         targetParams["audio"] = "none";
       }
+      if (dtscReader) { conn.preventShutdown(); }
       startPushOut("");
     } else {
       setBlocking(true);
@@ -310,12 +327,12 @@ namespace Mist {
     targetParams["stream"] = streamOut;
     targetParams["app"] = app;
 
-    INFO_MSG("About to push stream %s out. Host: %s, port: %d, app: %s, stream: %s", streamName.c_str(),
+    INFO_MSG("About to push stream %s out. Host: %s, port: %d, app: %s, stream: %s", streamName.size() ? streamName.c_str() : "stdin",
              remoteHost.c_str(), pushUrl.getPort(), app.c_str(), streamOut.c_str());
 
     myConn.setHost(remoteHost);
     initialize();
-    initialSeek();
+    if (streamName.size()) { initialSeek(); }
 
     myConn.close();
     myConn.Received().clear();
@@ -327,7 +344,7 @@ namespace Mist {
       myConn.open(remoteHost, pushUrl.getPort(), false, true, pushUrl.host);
 #endif
     } else {
-      Util::logExitReason(ER_FORMAT_SPECIFIC, "protocol not supported: %s", pushUrl.protocol.c_str());
+      Util::logExitReason(ER_FORMAT_SPECIFIC, "protocol not supported for target %s", config->getString("target").c_str());
       return;
     }
 
@@ -460,7 +477,8 @@ namespace Mist {
 
   bool OutRTMP::onFinish(){
 
-    MEDIUM_MSG("Finishing stream %s, %s", streamName.c_str(), myConn ? "while connected" : "already disconnected");
+    MEDIUM_MSG("Finishing stream %s, %s", streamName.size() ? streamName.c_str() : "stdin",
+               myConn ? "while connected" : "already disconnected");
 
     // When the query parameter `graceless` has been set for an
     // outgoing push target we directly close the socket. This
@@ -2330,7 +2348,8 @@ namespace Mist {
           (amfData.getContentP(0)->StrValue() == "_result" || amfData.getContentP(0)->StrValue() == "onStatus") &&
           amfData.getContentP(1)->NumValue() == 5) { // result from transaction ID 5 (e.g. our publish call).
 
-        if (!targetParams.count("realtime") && M.getLive()) { realTime = 800; }
+        // Piped DTSC input has no buffer to catch up on, so it only gets paced when asked to
+        if (!targetParams.count("realtime") && M.getLive() && streamName.size()) { realTime = 800; }
         parseData = true;
         didPublish = false;
         return;
@@ -2339,7 +2358,7 @@ namespace Mist {
       // Also handle publish start without matching transaction ID
       if (didPublish && isRecording() && amfData.getContentP(0)->StrValue() == "onStatus" &&
           amfData.getContentP(3)->getContentP("code")->StrValue() == "NetStream.Publish.Start") {
-        if (!targetParams.count("realtime") && M.getLive()) { realTime = 800; }
+        if (!targetParams.count("realtime") && M.getLive() && streamName.size()) { realTime = 800; }
         parseData = true;
         didPublish = false;
         return;

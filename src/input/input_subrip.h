@@ -1,8 +1,10 @@
 #pragma once
 #include "input.h"
-#include <fstream>
+
 #include <mist/dtsc.h>
-#include <string>
+
+#include <fstream>
+#include <iostream>
 
 namespace Mist{
 
@@ -12,13 +14,17 @@ namespace Mist{
 
   protected:
     std::ifstream fileSource;
+    std::istream *source;
 
     bool checkArguments();
     bool readHeader();
     bool preRun();
     void getNext(size_t idx = INVALID_TRACK_ID);
     void seek(uint64_t seekTime, size_t idx = INVALID_TRACK_ID);
+    bool openStreamSource() { return isPiped || Input::openStreamSource(); }
+    void parseStreamHeader();
     bool vtt;
+    bool isPiped;
 
     FILE *inFile;
   };

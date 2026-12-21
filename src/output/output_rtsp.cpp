@@ -110,6 +110,13 @@ namespace Mist{
     capa["optional"]["ignsendport"]["short"] = "I";
 
     cfg->addConnectorOptions(5554, capa);
+
+    JSON::Value opt;
+    opt["arg"] = "string";
+    opt["default"] = "";
+    opt["arg_num"] = 1;
+    opt["help"] = "Set to - to serve a single connection from DTSC piped in over stdin.";
+    cfg->addOption("target", opt);
   }
 
   void OutRTSP::sendNext(){
@@ -217,13 +224,15 @@ namespace Mist{
       size_t found = HTTP_R.url.find('/', 7);
       if (found != std::string::npos) {
         rawStreamName = HTTP_R.url.substr(found + 1, HTTP_R.url.substr(found + 1).find('/'));
-        if (!streamName.size()) {
+        // DTSC piped in over stdin is served under whatever name was requested
+        if (!streamName.size() && !dtscReader) {
           streamName = rawStreamName;
           Util::sanitizeName(streamName);
         }
       }
-      if (streamName.size() && !sessName.size()){
-        sessName = Secure::md5(HTTP_S.GetHeader("User-Agent") + getConnectedHost()) + "_" + streamName;
+      if ((streamName.size() || dtscReader) && !sessName.size()) {
+        sessName = Secure::md5(HTTP_S.GetHeader("User-Agent") + getConnectedHost()) + "_" +
+          (streamName.size() ? streamName : rawStreamName);
       }
       if (sessName.size()){ HTTP_S.SetHeader("Session", sessName); }
 
@@ -339,9 +348,9 @@ namespace Mist{
         continue;
       }
       if (HTTP_R.method == "PLAY"){
-        initialSeek();
+        if (streamName.size()) { initialSeek(); }
         std::string range = HTTP_R.GetHeader("Range");
-        if (range != ""){
+        if (range != "" && streamName.size()) {
           range = range.substr(range.find("npt=") + 4);
           if (!range.empty()){
             range = range.substr(0, range.find('-'));

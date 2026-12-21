@@ -78,7 +78,6 @@ namespace Mist{
   OutCMAF::OutCMAF(Socket::Connection & conn, Util::Config & _cfg, JSON::Value & _capa)
     : HTTPOutput(conn, _cfg, _capa) {
     uaDelay = 0;
-    realTime = 0;
     cmafLLStream = false;
     cmafLLRequestTrack = INVALID_TRACK_ID;
     cmafSegmentEnd = 0;
@@ -91,11 +90,18 @@ namespace Mist{
 
       streamName = config->getString("streamname");
       std::string target = config->getString("target");
+      const std::string targetProto = HTTP::URL(target).protocol;
+      if (targetProto != "cmaf" && targetProto != "cmafs") {
+        Util::logExitReason(ER_UNSUPPORTED, "Push target must start with cmaf:// or cmafs://");
+        myConn.close();
+        return;
+      }
+      realTime = 0;
       target.replace(0, 4, "http"); // Translate to http for cmaf:// or https for cmafs://
       pushUrl = HTTP::URL(target);
 
       INFO_MSG("About to push stream %s out. Host: %s, port: %" PRIu32 ", location: %s",
-               streamName.c_str(), pushUrl.host.c_str(), pushUrl.getPort(), pushUrl.path.c_str());
+               streamName.size() ? streamName.c_str() : "stdin", pushUrl.host.c_str(), pushUrl.getPort(), pushUrl.path.c_str());
       myConn.setHost(pushUrl.host);
       initialize();
       initialSeek();
@@ -107,7 +113,7 @@ namespace Mist{
 
   void OutCMAF::connStats(uint64_t now, Comms::Connections &statComm){
     // For non-push usage, call usual function.
-    if (!isRecording()){
+    if (!isRecording()) {
       Output::connStats(now, statComm);
       return;
     }
@@ -737,15 +743,8 @@ namespace Mist{
       }
       cmafLLPartEnd = pEnd;
     }
-    char *data;
-    size_t dataLen;
-    thisPacket.getString("data", data, dataLen);
-    H.Chunkify(data, dataLen, myConn);
-    if (dataLen >= cmafLLPartLeft) {
-      cmafLLPartLeft = 0;
-    } else {
-      cmafLLPartLeft -= dataLen;
-    }
+    H.Chunkify(thisData, thisDataLen, myConn);
+    cmafLLPartLeft -= thisDataLen >= cmafLLPartLeft ? cmafLLPartLeft : thisDataLen;
     if (!cmafLLPartLeft && cmafLLPartEnd >= cmafLLFragEnd) {
       MEDIUM_MSG("Low-latency DASH completed fragment track=%zu start=%" PRIu64 " end=%" PRIu64, thisIdx, cmafLLFragStart, cmafLLFragEnd);
       onFinish();
@@ -766,10 +765,7 @@ namespace Mist{
       onFinish();
       return;
     }
-    char *data;
-    size_t dataLen;
-    thisPacket.getString("data", data, dataLen);
-    H.Chunkify(data, dataLen, myConn);
+    H.Chunkify(thisData, thisDataLen, myConn);
   }
 
   /***************************************************************************************************/
@@ -1543,11 +1539,7 @@ namespace Mist{
       track.send(keyHeader);
       track.send(mdatHeader, 8);
     }
-    char *data;
-    size_t dataLen;
-    thisPacket.getString("data", data, dataLen);
-
-    track.send(data, dataLen);
+    track.send(thisData, thisDataLen);
   }
 
 }// namespace Mist

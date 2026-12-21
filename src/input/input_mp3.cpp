@@ -5,7 +5,6 @@
 #include <mist/mpeg.h>
 #include <mist/stream.h>
 
-#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -30,10 +29,7 @@ namespace Mist{
   }
 
   bool InputMP3::checkArguments(){
-    if (config->getString("input") == "-"){
-      Util::logExitReason(ER_FORMAT_SPECIFIC, "Input from stdin not yet supported");
-      return false;
-    }
+    isPiped = config->getString("input") == "-";
     if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
         Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in player mode not supported");
@@ -44,10 +40,15 @@ namespace Mist{
   }
 
   bool InputMP3::preRun(){
+    std::string inputPath = config->getString("input");
+    if (isPiped) {
+      inFile = stdin;
+      return true;
+    }
     // open File
-    inFile = fopen(config->getString("input").c_str(), "r");
+    inFile = fopen(inputPath.c_str(), "r");
     if (!inFile){
-      Util::logExitReason(ER_READ_START_FAILURE, "Opening input '%s' failed", config->getString("input").c_str());
+      Util::logExitReason(ER_READ_START_FAILURE, "Opening input '%s' failed", inputPath.c_str());
       return false;
     }
     return true;
@@ -95,11 +96,54 @@ namespace Mist{
     return true;
   }
 
+  /// Reads up to 3000 bytes starting at filePos into buf.
+  /// Pipes cannot seek back, keep them in pipeBuf until filePos reads them.
+  size_t InputMP3::readAt(char *buf, uint64_t filePos) {
+    if (!isPiped) {
+      fseek(inFile, filePos, SEEK_SET);
+      return fread(buf, 1, 3000, inFile);
+    }
+    char tmp[3000];
+    uint64_t skip = filePos - pipePos;
+    uint64_t buffered = std::min<uint64_t>(skip, pipeBuf.size());
+    pipeBuf.erase(0, buffered);
+    skip -= buffered;
+    while (skip) {
+      size_t skipped = fread(tmp, 1, std::min<uint64_t>(skip, 3000), inFile);
+      if (!skipped) { break; }
+      skip -= skipped;
+    }
+    pipePos = filePos;
+    if (pipeBuf.size() < 3000) { pipeBuf.append(tmp, fread(tmp, 1, 3000 - pipeBuf.size(), inFile)); }
+    memcpy(buf, pipeBuf.data(), pipeBuf.size());
+    return pipeBuf.size();
+  }
+
+  void InputMP3::parseStreamHeader() {
+    size_t tNum = meta.addTrack();
+    meta.setID(tNum, tNum);
+    meta.setType(tNum, "audio");
+    meta.setCodec(tNum, "MP3");
+    char header[3000];
+    size_t read = readAt(header, 0);
+    if (read >= 10 && header[0] == 'I' && header[1] == 'D' && header[2] == '3') {
+      size_t id3size = (((int)header[6] & 0x7F) << 21) | (((int)header[7] & 0x7F) << 14) |
+        (((int)header[8] & 0x7F) << 7) | ((header[9] & 0x7F) + 10 + ((header[5] & 0x10) ? 10 : 0));
+      MEDIUM_MSG("id3 size: %zu bytes", id3size);
+      read = readAt(header, id3size);
+    }
+    if (read < 4) { return; }
+    Mpeg::MP2Info mp2Info = Mpeg::parseMP2Header(header);
+    meta.setRate(tNum, mp2Info.sampleRate);
+    meta.setChannels(tNum, mp2Info.channels);
+    timestamp = 0;
+  }
+
   void InputMP3::getNext(size_t idx){
     thisPacket.null();
     static char packHeader[3000];
-    size_t filePos = ftell(inFile);
-    size_t read = fread(packHeader, 1, 3000, inFile);
+    size_t filePos = isPiped ? pipePos : ftell(inFile);
+    size_t read = readAt(packHeader, filePos);
     if (!read){
       Util::logExitReason(ER_CLEAN_EOF, "Reached EOF");
       return;
@@ -121,8 +165,7 @@ namespace Mist{
         return;
       }
       filePos += offset;
-      fseek(inFile, filePos, SEEK_SET);
-      read = fread(packHeader, 1, 3000, inFile);
+      read = readAt(packHeader, filePos);
     }
     // We now have a sync byte for sure
 
@@ -152,7 +195,12 @@ namespace Mist{
     }
 
     if (!dataSize){return;}
-    fseek(inFile, filePos + dataSize, SEEK_SET);
+    if (isPiped) {
+      pipeBuf.erase(0, dataSize);
+      pipePos = filePos + dataSize;
+    } else {
+      fseek(inFile, filePos + dataSize, SEEK_SET);
+    }
 
     // Create a json value with the right data
     thisPacket.genericFill(timestamp, 0, 0, packHeader, dataSize, filePos, false);
@@ -164,6 +212,7 @@ namespace Mist{
   }
 
   void InputMP3::seek(uint64_t seekTime, size_t idx){
+    if (isPiped) { return; }
     idx = 0;
     DTSC::Keys keys(M.keys(idx));
     uint32_t keyNum = M.getKeyNumForTime(idx, seekTime);

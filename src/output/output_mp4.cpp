@@ -1422,6 +1422,9 @@ namespace Mist{
 
     // If we're doing piped output or output to file, we still need to write the actual header here...
     if (!streamName.size() || isFileTarget()){
+
+      // Piped input never calls initialSeek, so the lookahead must be set here
+      if (!streamName.size() && M.getLive()) { needsLookAhead = 250; }
       Util::ResizeablePointer headerData;
       if (!mp4Header(headerData, fileSize, M.getLive())){
         FAIL_MSG("Could not generate MP4 header!");

@@ -213,6 +213,17 @@ namespace Mist{
     extraHeaders["Range"] = "npt=0.000-";
     sendCommand("PLAY", baseUrl, "", &extraHeaders);
     if (TCPmode){tcpCon.setBlocking(true);}
+
+    // Convert mode writes the header before reading packets: buffer until all track info is known
+    if (!streamName.size()) {
+      lastReceive = Util::bootMS();
+      const uint64_t deadline = lastReceive + config->getInteger("inputtimeout") * 1000;
+      while (config->is_active && tcpCon && sdpState.needsPacketInfo() && Util::bootMS() < deadline) {
+        parsePacket();
+        if (handleUDP()) { lastReceive = Util::bootMS(); }
+        doTimers();
+      }
+    }
   }
 
   void InputRTSP::closeStreamSource(){
@@ -383,6 +394,7 @@ namespace Mist{
         return true;
       }
 
+      lastReceive = Util::bootMS();
       //We override the rtpSeq number because in TCP mode packet loss is not a thing.
       sdpState.tracks[trackNo].sorter.rtpSeq = pkt.getSequence();
       sdpState.handleIncomingRTP(trackNo, pkt);
@@ -391,6 +403,59 @@ namespace Mist{
 
     }while (tcpCon && keepAlive());
     return false;
+  }
+
+  /// Waits for each socket to have at least one packet, then releases the earliest one
+  bool InputRTSP::convertReady() {
+    const uint64_t maxSkew = 5000;
+    uint64_t first = UINT64_MAX, last = 0;
+    for (const auto & it : convertQueue) {
+      if (it.second.empty()) { continue; }
+      first = std::min(first, it.second.front().getTime());
+      last = std::max(last, it.second.back().getTime());
+    }
+    if (first == UINT64_MAX) { return false; }
+    if (flushed || last - first > maxSkew) { return true; }
+    for (size_t idx : M.getValidTracks()) {
+      auto it = convertQueue.find(idx);
+      if (it == convertQueue.end() || it->second.empty()) { return false; }
+    }
+    return true;
+  }
+
+  void InputRTSP::getNext(size_t idx) {
+    thisPacket.null();
+    if (!lastReceive) { lastReceive = Util::bootMS(); }
+    uint64_t timeout = config->getInteger("inputtimeout");
+    while (!convertReady()) {
+      if (!config->is_active) { return; }
+      if (!tcpCon || Util::bootMS() - lastReceive > timeout * 1000) {
+        // The stream has ended, make sure we flush the buffer
+        if (!flushed) {
+          flushed = true;
+          sdpState.flush();
+          continue;
+        }
+        if (tcpCon) {
+          Util::logExitReason(ER_CLEAN_EOF, "no RTP data received for %" PRIu64 " seconds", timeout);
+        } else {
+          Util::logExitReason(ER_CLEAN_REMOTE_CLOSE, "TCP connection closed");
+        }
+        return;
+      }
+      parsePacket();
+      if (handleUDP()) { lastReceive = Util::bootMS(); }
+      doTimers();
+    }
+    std::deque<DTSC::Packet> *earliest = 0;
+    for (auto & it : convertQueue) {
+      if (it.second.empty() || (earliest && it.second.front().getTime() >= earliest->front().getTime())) { continue; }
+      earliest = &it.second;
+    }
+    thisPacket = earliest->front();
+    earliest->pop_front();
+    thisTime = thisPacket.getTime();
+    thisIdx = M.trackIDToIndex(thisPacket.getTrackId(), getpid());
   }
 
   /// Reads and handles RTP packets over UDP, if needed
@@ -436,6 +501,18 @@ namespace Mist{
     size_t pktDataLen;
     pkt.getString("data", pktData, pktDataLen);
     size_t idx = M.trackIDToIndex(pkt.getTrackId(), getpid());
+
+    // Convert mode buffers a packet for getNext() rather than using bufferLivePacket()
+    if (!streamName.size()) {
+      if (idx == INVALID_TRACK_ID) { return; }
+      uint64_t time = pkt.getTime() + packetOffset;
+      if (!convertStart) { convertStart = time; }
+      time = time > convertStart ? time - convertStart : 0;
+      std::deque<DTSC::Packet> & Q = convertQueue[idx];
+      Q.push_back(DTSC::Packet());
+      Q.back().genericFill(time, pkt.getInt("offset"), pkt.getTrackId(), pktData, pktDataLen, 0, pkt.getFlag("keyframe"));
+      return;
+    }
 
     if (idx == INVALID_TRACK_ID){
       INFO_MSG("Invalid index for track number %zu", pkt.getTrackId());

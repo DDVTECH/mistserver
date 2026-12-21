@@ -67,16 +67,25 @@ namespace Mist{
     std::stringstream sdpAsString;
     sdpAsString.precision(3);
     // Add session description & time description
-    sdpAsString << std::fixed <<
-      "v=0\r\n"
-      "o=- " << Util::getMS() << " 1 IN IP4 " << targetAddress << "\r\n"
-      "s=" << streamName << "\r\n"
-      "i=" << streamName << "\r\n"
-      "c=IN IP4 " << targetAddress << "\r\n"
-      "t=0 0\r\n"
-      "a=tool:" APPIDENT "\r\n"
-      "a=recvonly\r\n"
-      "a=type:broadcast\r\n";
+    const std::string sessionName = streamName.size() ? streamName : "-"; // may not be empty
+    sdpAsString << std::fixed
+                << "v=0\r\n"
+                   "o=- "
+                << Util::getMS() << " 1 IN IP4 " << targetAddress
+                << "\r\n"
+                   "s="
+                << sessionName
+                << "\r\n"
+                   "i="
+                << sessionName
+                << "\r\n"
+                   "c=IN IP4 "
+                << targetAddress
+                << "\r\n"
+                   "t=0 0\r\n"
+                   "a=tool:" APPIDENT "\r\n"
+                   "a=recvonly\r\n"
+                   "a=type:broadcast\r\n";
     // Add Media description
     for (std::map<size_t, Comms::Users>::iterator it = userSelect.begin(); it != userSelect.end(); ++it){
       DONTEVEN_MSG("Track '%zu' should be pushing data towards UDP port '%" PRIu32 "'", it->first, sdpState.tracks[it->first].portA);

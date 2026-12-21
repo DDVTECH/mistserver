@@ -1,13 +1,15 @@
+#include "../input/input.h"
+
 #include <mist/defines.h>
 #include <mist/json.h>
 
 namespace Mist{
-  bool getFirst = false;
-  bool sendFirst = false;
+  extern bool getFirst;
+  extern bool sendFirst;
 
-  uint64_t packetTimeDiff;
-  uint64_t sendPacketTime;
-  JSON::Value opt; /// Options
+  extern uint64_t packetTimeDiff;
+  extern uint64_t sendPacketTime;
+  extern JSON::Value opt; /// Options
 
   class ProcAV{
   public:

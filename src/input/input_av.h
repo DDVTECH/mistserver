@@ -22,6 +22,7 @@ namespace Mist{
     // Private Functions
     bool checkArguments();
     bool preRun();
+    void parseStreamHeader();
     bool readHeader();
     void getNext(size_t idx = INVALID_TRACK_ID);
     void seek(uint64_t seekTime, size_t idx = INVALID_TRACK_ID);

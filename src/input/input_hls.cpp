@@ -602,15 +602,13 @@ namespace Mist{
 
   bool InputHLS::checkArguments(){
     config->is_active = true;
-    if (config->getString("input") == "-"){
-      return false;
-    }
-
+    if (config->getString("input") == "-") { return false; }
+    meta.reInit(isSingular() ? streamName : "");
     if (!initPlaylist(config->getString("input"), false)){
       Util::logExitReason(ER_UNKNOWN, "Failed to load HLS playlist, aborting");
       return false;
     }
-    
+
     // Segments can be added (and removed if VOD is false)
     meta.setLive(streamIsLive);
     // Segments can not be removed
@@ -1058,6 +1056,12 @@ namespace Mist{
           Bit::htobl(thisPacket.getData() + 8, tid);
           Bit::htobll(thisPacket.getData() + 12, packetTime);
           thisTime = packetTime;
+          // Simplest case we're asking for one track: just set thisIdx to it.
+          thisIdx = idx;
+          // If not, grab the correct index from the metadata.
+          if (thisIdx == INVALID_TRACK_ID) { M.trackIDToIndex(tid, getpid()); }
+          // If that's still not valid, skip the packet entirely.
+          if (thisIdx == INVALID_TRACK_ID) { continue; }
           return; // Success!
         }
         continue;
@@ -1074,13 +1078,27 @@ namespace Mist{
       }
 
       // Reached the end of the playlist
+      Util::logExitReason(ER_CLEAN_EOF, "End of playlist reached");
       thisPacket.null();
       return;
     }
   }
 
+  bool InputHLS::tracksInterleaved() const {
+    return playlistMapping.size() < 2;
+  }
+
   void InputHLS::seek(uint64_t seekTime, size_t idx){
-    if (idx == INVALID_TRACK_ID){return;}
+    if (idx == INVALID_TRACK_ID) {
+      // No track given (e.g. in conversion mode): seek on the first selected or valid track
+      if (userSelect.size()) {
+        idx = userSelect.begin()->first;
+      } else {
+        std::set<size_t> validTracks = M.getValidTracks();
+        if (!validTracks.size()) return;
+        idx = *validTracks.begin();
+      }
+    }
     plsTimeOffset.clear();
     plsLastTime.clear();
     plsInterval.clear();
@@ -1271,7 +1289,7 @@ namespace Mist{
     std::ifstream fileSource;
 
     bool isUrl = (playlistLocation.find("://") != std::string::npos);
-    if (isUrl){
+    if (isUrl) {
       INFO_MSG("Downloading main playlist file from '%s'", uri.c_str());
       HTTP::URIReader plsDL;
       if (!plsDL.open(playlistRootPath) || !plsDL){
@@ -1286,7 +1304,7 @@ namespace Mist{
         return false;
       }
       urlSource.str(std::string(dataPtr, dataLen));
-    }else{
+    } else {
       // If we're not a URL and there is no / at the start, ensure we get the full absolute path.
       if (playlistLocation[0] != '/'){
         char *rp = realpath(playlistLocation.c_str(), 0);
@@ -1301,7 +1319,7 @@ namespace Mist{
       }
     }
 
-    std::istream &input = (isUrl ? (std::istream &)urlSource : (std::istream &)fileSource);
+    std::istream & input = (isUrl ? (std::istream &)urlSource : (std::istream &)fileSource);
     std::getline(input, line);
 
     while (std::getline(input, line)){
@@ -1551,7 +1569,7 @@ namespace Mist{
   }
 
   void InputHLS::finish(){
-    if (streamIsLive){ //< Already generated from readHeader
+    if (streamIsLive && config->getString("input") != "-") { //< Already generated from readHeader
       INFO_MSG("Writing updated header to disk");
       injectLocalVars();
       M.toFile(HTTP::localURIResolver().link(config->getString("input") + ".dtsh").getUrl());

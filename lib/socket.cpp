@@ -945,9 +945,7 @@ Socket::Connection::Connection(int sockNo){
 /// Creates a socket cloned from the given file descriptor, rather than using it directly.
 Socket::Connection::Connection(Socket::clone, int sockNo) {
   clear();
-  int newSock = dup(sockNo);
-  open(newSock, newSock);
-  doShutdown = false;
+  open(Socket::clone{}, sockNo);
 } // Socket::Connection basic constructor
 
 /// Open from existing socket connection.
@@ -964,6 +962,15 @@ Socket::Connection::Connection(int write, int read){
   clear();
   open(write, read);
 }// Socket::Connection basic constructor
+
+/// Opens a socket cloned from the given file descriptor, rather than using it directly.
+void Socket::Connection::open(Socket::clone, int sockNo) {
+  drop();
+  clear();
+  int newSock = dup(sockNo);
+  open(newSock, newSock);
+  doShutdown = false;
+}
 
 /// Open from two existing file descriptors.
 /// Closes any existing connections and resets all internal values beforehand.
@@ -1164,6 +1171,11 @@ int Socket::Connection::getPureSocket(){
 /// otherwise.
 std::string Socket::Connection::getError(){
   return lastErr;
+}
+
+/// Sets the doShutdown flag to false.
+void Socket::Connection::preventShutdown() {
+  doShutdown = false;
 }
 
 /// Create a new Unix Socket. This socket will (try to) connect to the given address right away.
@@ -1495,6 +1507,21 @@ void Socket::Connection::open(std::string host, int port, bool nonblock, bool wi
   }
 }
 
+/// Changes the write file descriptor of the socket to fd, closing fd.
+/// Closes the existing write file descriptor if it differs from the read file descriptor.
+void Socket::Connection::setWriteFd(int fd) {
+  if (sSend != -1) {
+    int r;
+    do { r = dup2(fd, sSend); } while (r == -1 && (errno == EBUSY || errno == EINTR));
+    if (r == -1) { close(); }
+    ::close(fd);
+  } else {
+    sSend = fd;
+  }
+  blocking = isFDBlocking(sSend);
+  setBoundAddr();
+}
+
 /// Returns the connected-state for this socket.
 /// Note that this function might be slightly behind the real situation.
 /// The connection status is updated after every read/write attempt, when errors occur
@@ -1760,7 +1787,7 @@ int Socket::Connection::iread(void *buffer, int len, int flags){
   if (!connected() || len < 1){return 0;}
   int r;
   if (sRecv != -1 || !isTrueSocket){
-    r = read(sRecv, buffer, len);
+    r = read(sRecv != -1 ? sRecv : sSend, buffer, len);
   }else{
     r = recv(sSend, buffer, len, flags);
   }
@@ -1825,7 +1852,7 @@ std::string Socket::Connection::getBoundAddress() const{
 /// Gets binary IPv6 address for connection, if available.
 /// Guaranteed to be either empty or 16 bytes long.
 std::string Socket::Connection::getBinHost() const{
-  if (!*this) { return ""; }
+  if (!*this || !isTrueSocket) { return ""; }
   return rAddr.binForm();
 }
 

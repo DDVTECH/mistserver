@@ -380,8 +380,10 @@ namespace Util{
       uint64_t maxWait = Util::bootMS() + 5000;
       attemptFinish();
       while (!gotResponse && Util::bootMS() < maxWait && conn) { ev.await(1000); }
-      if (!gotResponse) { WARN_MSG("No reply from remote server to PUT request"); }
-      conn.close();
+      if (!gotResponse) {
+        WARN_MSG("No reply from remote server to PUT request");
+        conn.close();
+      }
     }
     HTTP::URL target = HTTP::localURIResolver().link(uri);
 
@@ -392,19 +394,19 @@ namespace Util{
       std::string path = target.getFilePath();
       if (!Util::createPathFor(path)){
         ERROR_MSG("Cannot not create file %s: could not create parent folder", path.c_str());
+        conn.close();
         return false;
       }
       int outFile = open(path.c_str(), mode, flags);
       if (outFile < 0){
         ERROR_MSG("Failed to open file %s, error: %s", path.c_str(), strerror(errno));
-        return false;
-      }
-      conn.open(outFile);
-      if (!conn.lock()) {
         conn.close();
         return false;
       }
-      return true;
+
+      conn.setWriteFd(outFile);
+      if (!conn.lock()) { conn.close(); }
+      return conn;
     }
 
     // Non-local, may need to spawn a binary. Check.
@@ -781,7 +783,7 @@ namespace Util{
       FAIL_MSG("Failed to spawn child process for log handling!");
       return -1;
     }
-    conn.open(fdIn);
+    conn.setWriteFd(fdIn);
     Util::Procs::remember(pid);
     return pid;
   }
@@ -1132,6 +1134,7 @@ namespace Util{
   }
 
   char *RelAccX::getPointer(const RelAccXFieldData &fd, uint64_t recordNo) const{
+    if (!p) { return 0; }
     return RECORD_POINTER;
   }
 
@@ -1144,6 +1147,7 @@ namespace Util{
   }
 
   uint64_t RelAccX::getInt(const RelAccXFieldData &fd, uint64_t recordNo) const{
+    if (!p) { return 0; }
     char *ptr = RECORD_POINTER;
     if ((fd.type & 0xF0) == RAX_UINT){// unsigned int
       switch (fd.size){
@@ -1629,6 +1633,10 @@ namespace Util{
     if (pixfmt == "UYVY" || pixfmt == "YUYV"){
       // 8-bit YUV422, 2 bytes per pixel, no padding
       return width*height*2;
+    }
+    if (pixfmt == "NV12") {
+      // 8-bit YUV420, full-size Y plane followed by an interleaved half-size UV plane
+      return width * height * 3 / 2;
     }
     if (pixfmt == "V210"){
       // 10-bit YUV422, 16 bytes per 6 pixels, width padded to 128-byte multiple

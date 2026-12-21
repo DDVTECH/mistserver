@@ -221,6 +221,7 @@ std::string HTTP::URL::getUrl() const{
 
 /// Returns the full file path, in case this is a local file URI
 std::string HTTP::URL::getFilePath() const{
+  if (protocol == "pipe") return "-";
   return "/" + path;
 }
 
@@ -238,7 +239,7 @@ std::string HTTP::URL::getEncodedPath() const{
 /// Returns whether the URL is probably pointing to a local file
 bool HTTP::URL::isLocalPath() const{
   //Anything with a "file" protocol is explicitly a local file
-  if (protocol == "file"){return true;}
+  if (protocol == "file" || protocol == "pipe") { return true; }
 
   // If we have no host, protocol or port we can assume it is a local path
   if (!host.size() && !protocol.size() && !port.size()){return true;}

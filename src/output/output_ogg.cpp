@@ -6,7 +6,7 @@
 
 namespace Mist{
   OutOGG::OutOGG(Socket::Connection & conn, Util::Config & _cfg, JSON::Value & _capa) : HTTPOutput(conn, _cfg, _capa) {
-    realTime = 0;
+    if (!targetParams.count("realtime")) { realTime = 0; }
   }
 
   OutOGG::~OutOGG(){}
@@ -26,10 +26,22 @@ namespace Mist{
     capa["methods"][0u]["type"] = "html5/video/ogg";
     capa["methods"][0u]["hrn"] = "OGG progressive";
     capa["methods"][0u]["priority"] = 8u;
+    capa["methods"][0u]["url_rel"] = "/$.ogg";
     capa["methods"][0u]["nolive"] = 1;
+
+    cfg->addStandardPushCapabilities(capa);
+    capa["push_urls"].append("/*.ogg");
+
+    JSON::Value opt;
+    opt["arg"] = "string";
+    opt["default"] = "";
+    opt["arg_num"] = 1;
+    opt["help"] = "Target filename to store OGG file as, or - for stdout.";
+    cfg->addOption("target", opt);
   }
 
   void OutOGG::sendNext(){
+    if (!thisPacket) return;
 
     OGG::oggSegment newSegment;
     thisPacket.getString("data", newSegment.dataString);
@@ -119,12 +131,6 @@ namespace Mist{
   }
 
   void OutOGG::sendHeader(){
-    HTTP_S.Clean(); // make sure no parts of old requests are left in any buffers
-    HTTP_S.SetHeader("Content-Type", "video/ogg");
-    HTTP_S.protocol = "HTTP/1.0";
-    myConn.SendNow(HTTP_S.BuildResponse("200",
-                                        "OK")); // no SetBody = unknown length - this is intentional, we will stream the entire file
-
     std::map<size_t, std::deque<std::string> > initData;
 
     OGG::oggSegment newSegment;
@@ -177,30 +183,13 @@ namespace Mist{
     sentHeader = true;
   }
 
-  void OutOGG::onRequest(){
-    if (HTTP_R.Read(myConn)){
-      DEVEL_MSG("Received request %s", HTTP_R.getUrl().c_str());
-
-      if (HTTP_R.method == "OPTIONS" || HTTP_R.method == "HEAD"){
-        HTTP_S.Clean();
-        HTTP_S.SetHeader("Content-Type", "video/ogg");
-        HTTP_S.protocol = "HTTP/1.0";
-        HTTP_S.SendResponse("200", "OK", myConn);
-        HTTP_S.Clean();
-        return;
-      }
-
-      if (HTTP_R.GetVar("audio") != ""){
-        size_t track = atoll(HTTP_R.GetVar("audio").c_str());
-        userSelect[track].reload(streamName, track);
-      }
-      if (HTTP_R.GetVar("video") != ""){
-        size_t track = atoll(HTTP_R.GetVar("video").c_str());
-        userSelect[track].reload(streamName, track);
-      }
+  void OutOGG::respondHTTP(const HTTP::Parser & req, bool headersOnly) {
+    HTTPOutput::respondHTTP(req, headersOnly);
+    H.protocol = "HTTP/1.0"; // no chunking or length: we stream until the connection closes
+    H.SendResponse("200", "OK", myConn);
+    if (!headersOnly) {
       parseData = true;
       wantRequest = false;
-      HTTP_R.Clean();
     }
   }
 }// namespace Mist

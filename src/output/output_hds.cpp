@@ -143,7 +143,7 @@ namespace Mist{
 
   OutHDS::OutHDS(Socket::Connection & conn, Util::Config & _cfg, JSON::Value & _capa) : HTTPOutput(conn, _cfg, _capa) {
     uaDelay = 0;
-    realTime = 0;
+    if (!targetParams.count("realtime")) { realTime = 0; }
     audioTrack = INVALID_TRACK_ID;
     playUntil = 0;
   }

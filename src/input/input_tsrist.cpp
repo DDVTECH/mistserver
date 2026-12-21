@@ -1,20 +1,21 @@
 #include "input_tsrist.h"
-#include <cerrno>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+
 #include <mist/defines.h>
 #include <mist/downloader.h>
 #include <mist/flv_tag.h>
 #include <mist/http_parser.h>
 #include <mist/mp4_generic.h>
+#include <mist/procs.h>
 #include <mist/stream.h>
 #include <mist/timing.h>
 #include <mist/ts_packet.h>
 #include <mist/util.h>
-#include <string>
 
-#include <mist/procs.h>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <sys/stat.h>
 
 Mist::InputTSRIST *connPtr = 0;
@@ -37,6 +38,7 @@ uint64_t pktReceived = 0;
 uint64_t pktLost = 0;
 uint64_t pktRetransmitted = 0;
 uint64_t downBytes = 0;
+std::atomic<uint64_t> lastData(0);
 
 int cb_stats(void *arg, const struct rist_stats *stats_container){
   JSON::Value stats(PARSEJSON, stats_container->stats_json, stats_container->json_size);
@@ -50,6 +52,7 @@ int cb_stats(void *arg, const struct rist_stats *stats_container){
 
 static int cb_recv(void *arg, struct rist_data_block *b){
   downBytes += b->payload_len;
+  lastData = Util::bootMS();
   if (cnfPtr && cnfPtr->is_active){
     connPtr->addData((const char*)b->payload, b->payload_len);
   }
@@ -66,6 +69,7 @@ namespace Mist{
     rawIdx = INVALID_TRACK_ID;
     lastRawPacket = 0;
     hasRaw = false;
+    finished = false;
     connPtr = this;
     cnfPtr = config;
 
@@ -218,7 +222,18 @@ namespace Mist{
     while (!thisPacket && config->is_active){
       if (tsStream.hasPacket()){
         tsStream.getEarliestPacket(thisPacket);
-      }else{
+      } else if (!streamName.size()) {
+        // Conversion mode has no buffer: the stream ends when no data arrives for the input timeout
+        if (dataTimedOut()) {
+          if (finished) {
+            Util::logExitReason(ER_CLEAN_EOF, "no RIST data received for %" PRIu64 " seconds", config->getInteger("inputtimeout"));
+            return;
+          }
+          tsStream.finish();
+          finished = true;
+        }
+        Util::sleep(50);
+      } else {
         Util::sleep(50);
         if (!bufferActive()){
           Util::logExitReason(ER_SHM_LOST, "Buffer shut down");
@@ -243,6 +258,26 @@ namespace Mist{
     }
     lastTimeStamp = adjustTime;
     thisPacket.setTime(adjustTime);
+  }
+
+  /// True if the input timeout passed without data, counting from the first call when none arrived yet
+  bool InputTSRIST::dataTimedOut() {
+    if (!lastData) { lastData = Util::bootMS(); }
+    return Util::bootMS() > lastData + config->getInteger("inputtimeout") * 1000;
+  }
+
+  /// Conversion mode: waits until all tracks are known, as the output header is written first
+  void InputTSRIST::parseStreamHeader() {
+    if (streamName.size() || rawMode) { return; }
+    while (!tsStream.hasPacketOnEachTrack() && config->is_active) {
+      if (dataTimedOut()) {
+        tsStream.finish();
+        finished = true;
+        break;
+      }
+      Util::sleep(50);
+    }
+    tsStream.initializeMetadata(meta);
   }
 
   void InputTSRIST::onFail(const std::string & msg){

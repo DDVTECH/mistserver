@@ -42,7 +42,9 @@ namespace Mist{
     bool readExistingHeader();
     void parseStreamHeader(){readHeader();}
     bool openStreamSource(){return true;}
-    bool needHeader() { return (config->getBool("realtime") || needsLock()) && !readExistingHeader(); }
+    bool needHeader() {
+      return (config->getBool("realtime") || needsLock() || config->getString("input") == "-") && !readExistingHeader();
+    }
   };
 }// namespace Mist
 

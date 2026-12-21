@@ -174,6 +174,7 @@ namespace Mist{
     lastRawPacket = 0;
     readPos = 0;
     unitStartSeen = false;
+    converting = false;
     capa["name"] = "TS";
     capa["desc"] =
         "This input allows you to stream MPEG2-TS data from static files (/*.ts), streamed files "
@@ -414,9 +415,9 @@ namespace Mist{
   }
 
   void InputTS::dataCallback(const char *ptr, size_t size){
-    if (standAlone){
+    if (standAlone || converting) {
       unitStartSeen |= assembler.assemble(tsStream, ptr, size, true, readPos);
-    }else{
+    } else {
       liveReadBuffer.append(ptr, size);
     }
     readPos += size;
@@ -498,17 +499,16 @@ namespace Mist{
     INSANE_MSG("Getting next on track %zu", idx);
     thisPacket.null();
     bool hasPacket = (idx == INVALID_TRACK_ID ? tsStream.hasPacket() : tsStream.hasPacket(pid));
-    while (!hasPacket && !reader.isEOF() &&
-           (inputProcess == 0 || Util::Procs::childRunning(inputProcess)) && config->is_active){
+    while (!hasPacket && !sourceEOF() && config->is_active) {
       uint64_t prePos = readPos;
-      reader.readSome(188, *this);
+      readSomeData();
       if (readPos == prePos){Util::sleep(50);}
       if (unitStartSeen){
         unitStartSeen = false;
         hasPacket = (idx == INVALID_TRACK_ID ? tsStream.hasPacket() : tsStream.hasPacket(pid));
       }
     }
-    if (reader.isEOF()){
+    if (sourceEOF()) {
       if (!isFinished){
         tsStream.finish();
         isFinished = true;
@@ -523,7 +523,12 @@ namespace Mist{
     }
 
     if (!thisPacket){
-      Util::logExitReason(ER_FORMAT_SPECIFIC, "Could not getNext TS packet!");
+      // At EOF with no more packets we exit cleanly
+      if (sourceEOF()) {
+        Util::logExitReason(ER_CLEAN_EOF, "Reached end of input");
+      } else {
+        Util::logExitReason(ER_FORMAT_SPECIFIC, "Could not getNext TS packet!");
+      }
       return;
     }
     tsStream.initializeMetadata(meta);
@@ -540,19 +545,49 @@ namespace Mist{
     reader.seek(0);
     readPos = reader.getPos();
 
-    while (!tsStream.hasPacketOnEachTrack()){
+    while (!tsStream.hasPacketOnEachTrack() && config->is_active) {
       uint64_t prePos = readPos;
       reader.readSome(188, *this);
       if (reader.isEOF()) {
         tsStream.finish();
+        break;
       } else if (readPos == prePos) {
         Util::sleep(50);
       }
     }
   }
 
-  /// Seeks to a specific time
+  /// Conversion mode for streamed inputs (stdin, files, ts-exec:): reads until all tracks are known
+  void InputTS::parseStreamHeader() {
+    if (streamName.size()) return;
+    converting = true;
+    if (udpMode) { INFO_MSG("Waiting for UDP data to detect tracks..."); }
+    while (!tsStream.hasPacketOnEachTrack() && !sourceEOF() && config->is_active) {
+      uint64_t prePos = readPos;
+      readSomeData();
+      if (readPos == prePos) Util::sleep(50);
+    }
+    tsStream.initializeMetadata(meta);
+  }
+
+  /// Reads some data from the current source (UDP socket or reader) into tsStream, for conversion mode
+  void InputTS::readSomeData() {
+    if (!udpMode) {
+      reader.readSome(188, *this);
+      return;
+    }
+    while (udpCon.Receive()) { dataCallback(udpCon.data, udpCon.data.size()); }
+  }
+
+  /// True if the conversion source has ended. A UDP socket never ends on its own.
+  bool InputTS::sourceEOF() {
+    if (udpMode) { return udpCon.getSock() == -1; }
+    return reader.isEOF();
+  }
+
+  /// Seeks to a specific time (not compatible with convert mode)
   void InputTS::seek(uint64_t seekTime, size_t idx){
+    if (converting) return;
     uint64_t seekPos = 0xFFFFFFFFull;
     if (idx != INVALID_TRACK_ID){
       uint32_t keyNum = M.getKeyNumForTime(idx, seekTime);

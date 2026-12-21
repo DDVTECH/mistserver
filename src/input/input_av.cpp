@@ -45,10 +45,6 @@ namespace Mist{
   }
 
   bool InputAV::checkArguments(){
-    if (config->getString("input") == "-"){
-      Util::logExitReason(ER_FORMAT_SPECIFIC, "Input from stdin not yet supported");
-      return false;
-    }
     if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
         Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in player mode not supported");
@@ -59,6 +55,8 @@ namespace Mist{
   }
 
   bool InputAV::preRun(){
+    std::string inputPath = config->getString("input");
+    if (inputPath == "-") { inputPath = "pipe:0"; }
     // make sure all av inputs are registered properly, just in case
     // the constructor already does this, but under windows it doesn't remember that it has.
     // Very sad, that. We may need to get windows some medication for it.
@@ -73,7 +71,7 @@ namespace Mist{
     }
 
     // Open video file
-    int ret = avformat_open_input(&pFormatCtx, config->getString("input").c_str(), NULL, NULL);
+    int ret = avformat_open_input(&pFormatCtx, inputPath.c_str(), NULL, NULL);
     if (ret != 0){
       char errstr[300];
       av_strerror(ret, errstr, 300);
@@ -96,6 +94,27 @@ namespace Mist{
     if (!meta || (needsLock() && isSingular())){
       meta.reInit(isSingular() ? streamName : "");
     }
+    parseStreamHeader();
+
+    AVPacket packet;
+    while (av_read_frame(pFormatCtx, &packet) >= 0) {
+      AVStream *strm = pFormatCtx->streams[packet.stream_index];
+      long long packTime = (packet.dts * 1000 * strm->time_base.num / strm->time_base.den);
+      long long packOffset = 0;
+      bool isKey = false;
+      if (packTime < 0) { packTime = 0; }
+      size_t idx = meta.trackIDToIndex(packet.stream_index);
+      if (packet.flags & AV_PKT_FLAG_KEY && M.getType(idx) != "audio") { isKey = true; }
+      if (packet.pts != AV_NOPTS_VALUE && packet.pts != packet.dts) {
+        packOffset = ((packet.pts - packet.dts) * 1000 * strm->time_base.num / strm->time_base.den);
+      }
+      meta.update(packTime, packOffset, idx, packet.size, packet.pos, isKey);
+      av_packet_unref(&packet);
+    }
+    return true;
+  }
+
+  void InputAV::parseStreamHeader() {
     for (unsigned int i = 0; i < pFormatCtx->nb_streams;++i){
       AVStream *strm = pFormatCtx->streams[i];
       size_t idx = meta.addTrack();
@@ -148,25 +167,6 @@ namespace Mist{
 #endif
       }
     }
-
-    AVPacket packet;
-    while (av_read_frame(pFormatCtx, &packet) >= 0){
-      AVStream *strm = pFormatCtx->streams[packet.stream_index];
-      long long packTime = (packet.dts * 1000 * strm->time_base.num / strm->time_base.den);
-      long long packOffset = 0;
-      bool isKey = false;
-      if (packTime < 0){packTime = 0;}
-      size_t idx = meta.trackIDToIndex(packet.stream_index);
-      if (packet.flags & AV_PKT_FLAG_KEY && M.getType(idx) != "audio"){
-        isKey = true;
-      }
-      if (packet.pts != AV_NOPTS_VALUE && packet.pts != packet.dts){
-        packOffset = ((packet.pts - packet.dts) * 1000 * strm->time_base.num / strm->time_base.den);
-      }
-      meta.update(packTime, packOffset, idx, packet.size, packet.pos, isKey);
-      av_packet_unref(&packet);
-    }
-    return true;
   }
 
   void InputAV::getNext(size_t wantIdx){
@@ -195,7 +195,6 @@ namespace Mist{
       return; // success!
     }
     thisPacket.null();
-    preRun();
     // failure :-(
     Util::logExitReason(ER_UNKNOWN, "getNext failed");
   }

@@ -38,10 +38,6 @@ namespace Mist{
   InputFLV::~InputFLV(){}
 
   bool InputFLV::checkArguments(){
-    if (config->getString("input") == "-"){
-      Util::logExitReason(ER_FORMAT_SPECIFIC, "Input from stdin not yet supported");
-      return false;
-    }
     if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
         Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in player mode not supported");
@@ -52,17 +48,20 @@ namespace Mist{
   }
 
   bool InputFLV::preRun(){
+    std::string inputPath = config->getString("input");
+    if (inputPath == "-") {
+      inFile = stdin;
+      return true;
+    }
     // open File
-    inFile = fopen(config->getString("input").c_str(), "r");
+    inFile = fopen(inputPath.c_str(), "r");
     if (!inFile){
-      Util::logExitReason(ER_READ_START_FAILURE, "Opening input '%s' failed", config->getString("input").c_str());
+      Util::logExitReason(ER_READ_START_FAILURE, "Opening input '%s' failed", inputPath.c_str());
       return false;
     }
     struct stat statData;
     lastModTime = 0;
-    if (stat(config->getString("input").c_str(), &statData) != -1){
-      lastModTime = statData.st_mtime;
-    }
+    if (stat(inputPath.c_str(), &statData) != -1) { lastModTime = statData.st_mtime; }
     return true;
   }
 
@@ -70,6 +69,7 @@ namespace Mist{
   /// if the file disappears or changes, by polling the file's mtime.
   /// If neither applies, calls the original function.
   bool InputFLV::keepRunning(bool updateActCtr){
+    if (config->getString("input") == "-") { return Input::keepRunning(updateActCtr); }
     struct stat statData;
     if (stat(config->getString("input").c_str(), &statData) == -1){
       INFO_MSG("Shutting down because input file disappeared");
@@ -95,10 +95,9 @@ namespace Mist{
     uint64_t bench = Util::getMicros();
     while (!feof(inFile) && !FLV::Parse_Error){
       if (tmpTag.FileLoader(inFile)){
-        tmpTag.toMeta(meta, amf_storage);
+        size_t tNumber = tmpTag.toMeta(meta, amf_storage);
         if (!tmpTag.getDataLen()){continue;}
         if (tmpTag.needsInitData() && tmpTag.isInitData()){continue;}
-        size_t tNumber = meta.trackIDToIndex(tmpTag.getTrackID(), getpid());
         if (tNumber != INVALID_TRACK_ID){
           meta.update(tmpTag.tagTime(), tmpTag.offset(), tNumber, tmpTag.getDataLen(), lastBytePos,
                       tmpTag.isKeyframe);
@@ -118,16 +117,43 @@ namespace Mist{
     return true;
   }
 
+  /// Tracks are defined by the tags themselves, so we load tags until we've seen all tracks the
+  /// FLV header announces. Pipes can't rewind: getNext replays the tags kept here.
+  void InputFLV::parseStreamHeader() {
+    bool needAudio = true, needVideo = true;
+    while (!feof(inFile) && !FLV::Parse_Error && pendingTags.size() < 100) {
+      if (!tmpTag.FileLoader(inFile) || !tmpTag.getDataLen()) { continue; }
+      // The file header was parsed by the first FileLoader call
+      needAudio = needAudio && (FLV::Header[4] & 0x04);
+      needVideo = needVideo && (FLV::Header[4] & 0x01);
+      tmpTag.toMeta(meta, amfStorage);
+      if (tmpTag.data[0] == 0x08) { needAudio = false; }
+      if (tmpTag.data[0] == 0x09) { needVideo = false; }
+      // File input seeks past the leading onMetaData tag, so don't replay it here either
+      if (tmpTag.data[0] != 0x12 && tmpTag.getDataLen() && !(tmpTag.needsInitData() && tmpTag.isInitData())) {
+        pendingTags.push_back(tmpTag);
+      }
+      if (!needAudio && !needVideo) { return; }
+    }
+  }
+
   void InputFLV::getNext(size_t idx){
-    uint64_t lastBytePos = Util::ftell(inFile);
+    bool piped = (inFile == stdin);
+    uint64_t lastBytePos = piped ? 0 : Util::ftell(inFile);
     if (idx != INVALID_TRACK_ID){
       uint8_t targetTag = 0x08;
       if (M.getType(idx) == "video"){targetTag = 0x09;}
       if (M.getType(idx) == "meta"){targetTag = 0x12;}
       FLV::seekToTagType(inFile, targetTag);
     }
-    while (!feof(inFile) && !FLV::Parse_Error){
+    bool replay = pendingTags.size();
+    if (replay) {
+      tmpTag = pendingTags.front();
+      pendingTags.pop_front();
+    }
+    while (!replay && !feof(inFile) && !FLV::Parse_Error) {
       if (tmpTag.FileLoader(inFile)){
+        if (piped) { tmpTag.toMeta(meta, amfStorage); }
         if (idx != INVALID_TRACK_ID && M.getID(idx) != tmpTag.getTrackID()){
           lastBytePos = Util::ftell(inFile);
           continue;
@@ -135,12 +161,12 @@ namespace Mist{
         break;
       }
     }
-    if (feof(inFile)){
+    if (!replay && feof(inFile)) {
       Util::logExitReason(ER_CLEAN_EOF, "Reached EOF");
       thisPacket.null();
       return;
     }
-    if (FLV::Parse_Error){
+    if (!replay && FLV::Parse_Error) {
       FLV::Parse_Error = false;
       tmpTag = FLV::Tag();
       Util::logExitReason(ER_FORMAT_SPECIFIC, "FLV error @ %" PRIu64 ": %s", lastBytePos, FLV::Error_Str.c_str());
@@ -151,6 +177,7 @@ namespace Mist{
       return getNext(idx);
     }
     thisIdx = meta.trackIDToIndex(tmpTag.getTrackID(), getpid());
+    if (piped && thisIdx == INVALID_TRACK_ID) { return getNext(idx); }
     thisTime = tmpTag.tagTime();
     thisPacket.genericFill(thisTime, tmpTag.offset(), thisIdx, tmpTag.getData(),
                            tmpTag.getDataLen(), lastBytePos, tmpTag.isKeyframe);
@@ -168,6 +195,7 @@ namespace Mist{
   }
 
   void InputFLV::seek(uint64_t seekTime, size_t idx){
+    if (inFile == stdin) { return; }
     // We will seek to the corresponding keyframe of the video track if selected, otherwise audio
     // keyframe. Flv files are never multi-track, so track 1 is video, track 2 is audio.
     size_t seekTrack = (idx == INVALID_TRACK_ID ? M.mainTrack() : idx);

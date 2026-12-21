@@ -115,6 +115,7 @@ namespace Mist {
 
   OutTSSRT::OutTSSRT(Socket::Connection & conn, Util::Config & _cfg, JSON::Value & _capa, Socket::SRTConnection *_srtSock)
     : TSOutput(conn, _cfg, _capa) {
+    if (dtscReader) { myConn.preventShutdown(); }
     myConn.close();
     srtConn = _srtSock;
     // NOTE: conn is useless for SRT, as it uses a different socket type.
@@ -905,6 +906,11 @@ namespace Mist {
       if (opt.size()){arguments["passphrase"] = opt;}
     }
 
+    // Save piped DTSC from the ridiculous socket juggling below
+    int dtscIn = -1;
+    pid_t dtscChild = 0;
+    if (target.size() && !conf.getString("streamname").size()) { dtscIn = dup(STDIN_FILENO); }
+
     // Either re-use socket 0 or bind a new socket
     Socket::UDPConnection udpSrv;
     if (udpSrv.getSock() != 0 && Socket::checkTrueSocket(0)) {
@@ -963,6 +969,10 @@ namespace Mist {
               }
               const Socket::Address & remoteAddr = udpSrv.getRemoteAddr();
               const Socket::Address & localAddr = udpSrv.getLocalAddr();
+              if (dtscChild) {
+                HIGH_MSG("Ignoring SRT handshake from %s: piped input is already being served", remoteAddr.toString().c_str());
+                continue;
+              }
 
               // Start setting up the startpiped call arguments
               std::deque<std::string> newArgs;
@@ -987,8 +997,16 @@ namespace Mist {
               // Create child process with default fdOut/fdErr and fdIn as /dev/null/
               int fdOut = STDOUT_FILENO, fdErr = STDERR_FILENO;
               INFO_MSG("SRT handshake from %s! Spawning child process to handle it...", remoteAddr.toString().c_str());
-              pid_t pid = Util::Procs::StartPiped(newArgs, 0, &fdOut, &fdErr);
-              Util::Procs::forget(pid);
+              pid_t pid;
+              if (dtscIn != -1) {
+                pid = Util::Procs::StartPiped(newArgs, &dtscIn, &fdOut, &fdErr);
+                close(dtscIn);
+                dtscIn = -1;
+                dtscChild = pid;
+              } else {
+                pid = Util::Procs::StartPiped(newArgs, 0, &fdOut, &fdErr);
+                Util::Procs::forget(pid);
+              }
 
 #ifdef PROXYING_SRT
               it = proxyConnections.emplace(localProxAddr, proxyConnectionDetails()).first;
@@ -1009,7 +1027,13 @@ namespace Mist {
 #endif
         }
       }
+      // The piped input has been fully served once its connection handler exits
+      if (dtscChild && !Util::Procs::childRunning(dtscChild)) {
+        Util::logExitReason(ER_CLEAN_EOF, "piped input served");
+        conf.is_active = false;
+      }
     }
+    if (dtscIn != -1) { close(dtscIn); }
 
 #ifdef PROXYING_SRT
     if (conf.is_restarting) { stashProxyList(udpSrv, proxyConnections); }

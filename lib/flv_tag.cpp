@@ -1180,24 +1180,19 @@ size_t FLV::Tag::getDataOffset() const {
   return 12;
 }
 
-void FLV::Tag::toMeta(DTSC::Meta & meta, AMF::Object & amf_storage) {
-  size_t reTrack = INVALID_TRACK_ID;
-  std::map<std::string, std::string> targetParams;
-  toMeta(meta, amf_storage, reTrack, targetParams);
+/// Calls the "full" toMeta function, with reTrack initialized using meta.trackIDToIndex.
+/// Returns reTrack's value afterwards.
+size_t FLV::Tag::toMeta(DTSC::Meta & meta, AMF::Object & amf_storage) {
+  size_t reTrack = meta.trackIDToIndex(getTrackID(), getpid());
+  toMeta(meta, amf_storage, reTrack);
+  return reTrack;
 }
 
+/// Fills out amf_storage with any metadata contained in the current tag.
+/// If reTrack is set to INVALID_TRACK_ID, creates tracks as-needed from init data packets and returns-by-value the new track index.
+/// If targetParams contains "lang", sets any newly-created track language property to that value.
+/// Does nothing in all other cases.
 void FLV::Tag::toMeta(DTSC::Meta &meta, AMF::Object &amf_storage, size_t &reTrack, const std::map<std::string, std::string> &targetParams){
-  std::string trackType;
-  switch (data[0]){
-  case 0x09: trackType = "video"; break; // video
-  case 0x08: trackType = "audio"; break; // audio
-  case 0x12: trackType = "meta"; break;  // meta
-  }
-
-  if (meta.getVod() && reTrack == INVALID_TRACK_ID){
-    reTrack = meta.trackIDToIndex(getTrackID(), getpid());
-  }
-
   DTSC::TrackMetadata trkDta;
   if (targetParams.count("lang")) { trkDta.lang = targetParams.at("lang"); }
 

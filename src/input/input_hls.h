@@ -105,6 +105,7 @@ namespace Mist{
     InputHLS(Util::Config *cfg);
     ~InputHLS(){}
     bool needsLock(){return !config->getBool("realtime");}
+    bool tracksInterleaved() const;
     bool openStreamSource();
     bool callback();
 

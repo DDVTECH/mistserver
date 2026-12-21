@@ -108,7 +108,8 @@ namespace Cache {
         i += ret;
       }
       miss(fd, genTime, streamName, expiry);
-      INSANE_MSG("[cacheWrite] file=%s cache=%s stream=%s", fileName.c_str(), cacheFile.c_str(), streamName.c_str());
+      INSANE_MSG("[cacheWrite] file=%s cache=%s%s%s", fileName.c_str(), cacheFile.c_str(),
+                 streamName.size() ? " stream=" : "", streamName.c_str());
       return true;
     });
   }
@@ -122,7 +123,8 @@ namespace Cache {
     return Util::atomicWriteFile(cacheFile, [&](int fd) -> bool {
       write(fd);
       miss(fd, genTime, streamName, expiry);
-      INSANE_MSG("[cacheWrite] file=%s cache=%s stream=%s", fileName.c_str(), cacheFile.c_str(), streamName.c_str());
+      INSANE_MSG("[cacheWrite] file=%s cache=%s%s%s", fileName.c_str(), cacheFile.c_str(),
+                 streamName.size() ? " stream=" : "", streamName.c_str());
       return true;
     });
   }

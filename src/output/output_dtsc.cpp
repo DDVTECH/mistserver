@@ -78,8 +78,8 @@ namespace Mist{
       setSyncMode(JSON::Value(targetParams["sync"]).asBool());
 
       if (!pushUrl.path.size()){pushUrl.path = streamName;}
-      INFO_MSG("About to push stream %s out. Host: %s, port: %d, target stream: %s", streamName.c_str(),
-               pushUrl.host.c_str(), pushUrl.getPort(), pushUrl.path.c_str());
+      INFO_MSG("About to push stream %s out. Host: %s, port: %d, target stream: %s",
+               streamName.size() ? streamName.c_str() : "stdin", pushUrl.host.c_str(), pushUrl.getPort(), pushUrl.path.c_str());
       myConn.close();
       myConn.Received().clear();
       myConn.open(pushUrl.host, pushUrl.getPort(), true);
@@ -241,7 +241,7 @@ namespace Mist{
 
   void OutDTSC::stats(bool force){
     unsigned long long int now = Util::epoch();
-    if (now - lastActive > 1 && !pushing){
+    if (now - lastActive > 1 && !pushing && !isRecording()) {
       sendCmd(JSONOBJECT({{"cmd", "ping"}}));
       lastActive = now;
     }
@@ -368,7 +368,8 @@ namespace Mist{
         WARN_MSG("Invalid push URL format, must start with dtsc:// - %s", config->getString("pushURI").c_str());
       } else {
         if (!pushUrl.path.size()) { pushUrl.path = streamName; }
-        INFO_MSG("About to push stream %s out. target stream: %s", streamName.c_str(), pushUrl.path.c_str());
+        INFO_MSG("About to push stream %s out. target stream: %s", streamName.size() ? streamName.c_str() : "stdin",
+                 pushUrl.path.c_str());
         JSON::Value prep;
         prep["cmd"] = "push";
         prep["version"] = APPIDENT;
@@ -389,7 +390,7 @@ namespace Mist{
       selectedTracks.insert(it->first);
     }
     M.send(myConn, M.getLive(), selectedTracks, true);
-    if (M.getLive()){realTime = 0;}
+    if (M.getLive() && !targetParams.count("realtime")) { realTime = 0; }
   }
 
   void OutDTSC::onFail(const std::string &msg, bool critical){
@@ -593,7 +594,7 @@ namespace Mist{
     stop();
     handlingRequest = false;
     meta.removeLimiter();
-    if (requestQueue.empty()) return true;
+    if (requestQueue.empty()) return wantRequest;
     MEDIUM_MSG("Finished parsing request for track %zu page %" PRIu32, requestQueue.at(0).first, requestQueue.at(0).second);
 
     // There is an entry in the request queue which we just finished sending, inform the receiver and clear it

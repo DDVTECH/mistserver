@@ -7,12 +7,13 @@ namespace Mist{
   OutJSON::OutJSON(Socket::Connection & conn, Util::Config & _cfg, JSON::Value & _capa)
     : HTTPOutput(conn, _cfg, _capa) {
     wsCmds = true;
-    realTime = 0;
+    if (!targetParams.count("realtime")) { realTime = 0; }
     bootMsOffset = 0;
     keepReselecting = false;
     dupcheck = false;
     noReceive = false;
     pushTrack = INVALID_TRACK_ID;
+    first = true;
   }
 
   void OutJSON::init(Util::Config *cfg, JSON::Value & capa) {
@@ -33,6 +34,16 @@ namespace Mist{
     capa["methods"][1u]["hrn"] = "JSON WebSocket";
     capa["methods"][1u]["priority"] = 0;
     capa["methods"][1u]["url_rel"] = "/$.json";
+
+    cfg->addStandardPushCapabilities(capa);
+    capa["push_urls"].append("/*.json");
+
+    JSON::Value opt;
+    opt["arg"] = "string";
+    opt["default"] = "";
+    opt["arg_num"] = 1;
+    opt["help"] = "Target filename to store JSON file as, or - for stdout.";
+    cfg->addOption("target", opt);
   }
 
   void OutJSON::sendNext(){
@@ -105,6 +116,7 @@ namespace Mist{
     sentHeader = true;
     if (webSock){return;}
     std::string method = H.method;
+    if (isRecording()) return;
     H.Clean();
     H.SetHeader("Content-Type", "text/javascript");
     H.protocol = "HTTP/1.0";
@@ -122,7 +134,6 @@ namespace Mist{
   }
 
   bool OutJSON::onFinish(){
-    static bool recursive = false;
     if (recursive){return true;}
     recursive = true;
     if (keepReselecting && !isPushing() && !M.getVod()){

@@ -109,7 +109,10 @@ namespace HTTP{
     open(reluri);
   }
 
-  bool URIReader::open(const std::string &reluri){return open(originalUrl.link(reluri));}
+  bool URIReader::open(const std::string & reluri) {
+    if (reluri == "-") { return open(fileno(stdin)); }
+    return open(originalUrl.link(reluri));
+  }
 
   /// Internal callback function, used to buffer data.
   void URIReader::dataCallback(const char *ptr, size_t size){allData.append(ptr, size);}
@@ -120,6 +123,19 @@ namespace HTTP{
     close();
     myURI = HTTP::URL("file://-");
     originalUrl = myURI;
+    // Regular files redirected to this fd can be memory-mapped, which makes them seekable
+    struct stat buffStats;
+    if (!fstat(fd, &buffStats) && S_ISREG(buffStats.st_mode) && buffStats.st_size) {
+      void *fdMap = mmap(0, buffStats.st_size, PROT_READ, MAP_SHARED, fd, 0);
+      if (fdMap != MAP_FAILED) {
+        mapped = (char *)fdMap;
+        totalSize = buffStats.st_size;
+        curPos = lseek(fd, 0, SEEK_CUR);
+        startPos = 0;
+        stateType = HTTP::File;
+        return true;
+      }
+    }
     downer.getSocket().open(-1, fd);
     stateType = HTTP::Stream;
     startPos = 0;

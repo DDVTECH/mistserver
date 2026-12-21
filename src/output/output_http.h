@@ -63,5 +63,8 @@ namespace Mist{
       std::string getConnectedHost();
       std::string getConnectedBinHost();
       bool isTrustedProxy(const std::string & ip);
+
+    private:
+      bool isFileTarget() { return isRecording(); }
   };
 }// namespace Mist

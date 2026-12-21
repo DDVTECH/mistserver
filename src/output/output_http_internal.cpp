@@ -69,7 +69,14 @@ namespace Mist{
   OutHTTP::~OutHTTP(){}
 
   bool OutHTTP::listenMode(Util::Config *config) {
-    return !(config->getString("ip").size());
+    if (config->getString("ip").size()) return false;
+
+    // If stdin is a pipe or file, run on stdio instead of binding a port
+    struct stat sBuf;
+    if (!fstat(STDIN_FILENO, &sBuf)) {
+      if (S_ISFIFO(sBuf.st_mode) || S_ISREG(sBuf.st_mode)) return false;
+    }
+    return true;
   }
 
   void OutHTTP::onFail(const std::string &msg, bool critical){

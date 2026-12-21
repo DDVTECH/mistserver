@@ -46,10 +46,6 @@ namespace Mist{
   InputFLAC::~InputFLAC(){}
 
   bool InputFLAC::checkArguments(){
-    if (config->getString("input") == "-"){
-      Util::logExitReason(ER_FORMAT_SPECIFIC, "Input from stdin not yet supported");
-      return false;
-    }
     if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
         Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in player mode not supported");
@@ -60,9 +56,14 @@ namespace Mist{
   }
 
   bool InputFLAC::preRun(){
-    inFile = fopen(config->getString("input").c_str(), "r");
+    std::string inputPath = config->getString("input");
+    if (inputPath == "-") {
+      inFile = stdin;
+      return true;
+    }
+    inFile = fopen(inputPath.c_str(), "r");
     if (!inFile){
-      Util::logExitReason(ER_READ_START_FAILURE, "Opening input '%s' failed", config->getString("input").c_str());
+      Util::logExitReason(ER_READ_START_FAILURE, "Opening input '%s' failed", inputPath.c_str());
       return false;
     }
     return true;
@@ -77,15 +78,33 @@ namespace Mist{
                          ((header[9] & 0x7F) + 10 + ((header[5] & 0x10) ? 10 : 0));
       INFO_MSG("strip ID3 Tag, size: %" PRIu64 " bytes", id3size);
       curPos += id3size;
-      fseek(inFile, id3size, SEEK_SET);
-    }else{
-      fseek(inFile, 0, SEEK_SET);
+      skipBytes(id3size - 10);
+      return;
+    }
+    // No tag, so these bytes are the start of the FLAC data. Pipes can't rewind: keep them for readHead.
+    headStash.assign(header, 10);
+  }
+
+  /// Reads header bytes, starting with any that stripID3tag kept
+  size_t InputFLAC::readHead(char *dest, size_t len) {
+    size_t stashed = std::min(len, headStash.size());
+    memcpy(dest, headStash.data(), stashed);
+    headStash.erase(0, stashed);
+    return stashed + fread(dest + stashed, 1, len - stashed, inFile);
+  }
+
+  void InputFLAC::skipBytes(size_t len) {
+    char tmp[4096];
+    while (len) {
+      size_t skipped = readHead(tmp, std::min(len, sizeof(tmp)));
+      if (!skipped) { return; }
+      len -= skipped;
     }
   }
 
   bool InputFLAC::readMagicPacket(){
     char magic[4];
-    if (fread(magic, 4, 1, inFile) != 1){
+    if (readHead(magic, 4) != 4) {
       Util::logExitReason(ER_FORMAT_SPECIFIC, "Could not read magic word - aborting!");
       return false;
     }
@@ -116,6 +135,22 @@ namespace Mist{
     }
 
     meta.reInit(config->getString("streamname"));
+    if (!readStreamInfo()) { return false; }
+
+    getNext();
+    while (thisPacket) {
+      meta.update(thisPacket);
+      getNext();
+    }
+    return true;
+  }
+
+  void InputFLAC::parseStreamHeader() {
+    if (!readStreamInfo()) { config->is_active = false; }
+  }
+
+  /// Reads the FLAC metadata blocks and sets up the track
+  bool InputFLAC::readStreamInfo() {
     Util::ResizeablePointer tmpInit;
     tmpInit.append("fLaC", 4);
 
@@ -125,7 +160,7 @@ namespace Mist{
     bool lastMeta = false;
     char metahead[4];
     while (!feof(inFile) && !lastMeta){
-      if (fread(metahead, 4, 1, inFile) != 1){
+      if (readHead(metahead, 4) != 4) {
         Util::logExitReason(ER_FORMAT_SPECIFIC, "Could not read metadata block header - aborting!");
         return false;
       }
@@ -138,8 +173,13 @@ namespace Mist{
       case 0:{
         mType = "STREAMINFO";
 
-        char metaTmp[bytes];
-        if (fread(metaTmp, bytes, 1, inFile) != 1){
+        if (bytes < 18) {
+          Util::logExitReason(ER_FORMAT_SPECIFIC, "STREAMINFO metadata block too short - aborting!");
+          return false;
+        }
+        std::string metaBuf(bytes, '\0');
+        char *metaTmp = &metaBuf[0];
+        if (readHead(metaTmp, bytes) != bytes) {
           Util::logExitReason(ER_FORMAT_SPECIFIC, "Could not read streaminfo metadata - aborting!");
           return false;
         }
@@ -177,8 +217,8 @@ namespace Mist{
       default: mType = "UNKNOWN"; break;
       }
       curPos += 4 + bytes;
-      if (mType != "STREAMINFO"){fseek(inFile, bytes, SEEK_CUR);}
-      INFO_MSG("Found %" PRIu32 "b metadata block of type %s", bytes, mType.c_str());
+      if (mType != "STREAMINFO") { skipBytes(bytes); }
+      MEDIUM_MSG("Found %" PRIu32 "b metadata block of type %s", bytes, mType.c_str());
     }
 
     if (!sampleRate){
@@ -199,12 +239,6 @@ namespace Mist{
     meta.setChannels(tNum, channels);
     meta.setInit(tNum, tmpInit, tmpInit.size());
     meta.inputLocalVars["blockSize"] = blockSize;
-
-    getNext();
-    while (thisPacket){
-      meta.update(thisPacket);
-      getNext();
-    }
     return true;
   }
 
@@ -326,6 +360,7 @@ namespace Mist{
   }
 
   void InputFLAC::seek(uint64_t seekTime, size_t idx){
+    if (inFile == stdin) { return; }
     uint64_t mainTrack = M.mainTrack();
     blockSize = M.inputLocalVars["blockSize"].asInt();
     sampleRate = meta.getRate(mainTrack);

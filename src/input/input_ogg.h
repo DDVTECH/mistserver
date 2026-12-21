@@ -44,6 +44,7 @@ namespace Mist{
     bool checkArguments();
     bool preRun();
     bool readHeader();
+    bool needHeader() { return config->getString("input") == "-" || Input::needHeader(); }
     position seekFirstData(size_t tid);
     void getNext(size_t idx = INVALID_TRACK_ID);
     void seek(uint64_t seekTime, size_t idx = INVALID_TRACK_ID);

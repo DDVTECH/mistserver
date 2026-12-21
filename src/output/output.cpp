@@ -60,6 +60,14 @@ namespace Mist{
     cfg->addOption("connection_handler", option);
     option.null();
 
+    option["long"] = "realtime";
+    option["short"] = "r";
+    option["help"] =
+      "Output at playback speed instead of as fast as possible when recording, pushing or reading from stdin";
+    option["value"].append(0);
+    cfg->addOption("realtime", option);
+    option.null();
+
     capa["optional"]["default_track_sorting"]["name"] = "Default track sorting";
     capa["optional"]["default_track_sorting"]["help"] = "What tracks are selected first when no specific track selector is used for playback.";
     capa["optional"]["default_track_sorting"]["default"] = "";
@@ -147,16 +155,6 @@ namespace Mist{
       Util::setStreamName(streamName);
     }
 
-    if (!streamName.size()) {
-      input.open(-1, STDIN_FILENO);
-      if (!input) {
-        WARN_MSG("Recording unconnected %s output to file! Cancelled.", capa["name"].asString().c_str());
-        onFail("Unconnected recording output", true);
-      }
-      return;
-    }
-
-    /*LTS-START*/
     // If we have a target, scan for trailing ?, remove it, parse into targetParams
     if (config->hasOption("target")){
       std::string tgt = config->getString("target");
@@ -166,6 +164,7 @@ namespace Mist{
         config->getOption("target", true).append(tgt.substr(0, tgt.rfind('?')));
       }
     }
+    if (config->hasOption("realtime") && config->getBool("realtime")) { targetParams["realtime"] = "1"; }
     if (targetParams.count("rate")){
       double multiplier = JSON::Value(targetParams["rate"]).asDouble();
       if (multiplier){
@@ -178,7 +177,14 @@ namespace Mist{
       DTSC::trackValidMask = TRACK_VALID_EXT_PUSH;
       if (targetParams.count("unmask")){DTSC::trackValidMask = TRACK_VALID_ALL;}
     }
-    /*LTS-END*/
+
+    if (!streamName.size() && isRecording()) {
+      setenv("STANDALONE", "1", 0);
+      dtscReader.open(Socket::clone{}, STDIN_FILENO);
+      if (!dtscReader) { onFail("Unconnected recording output", true); }
+      if (!targetParams.count("realtime")) { realTime = 0; }
+      liveSeekDisabled = true;
+    }
   }
 
   bool Output::isFileTarget(){
@@ -258,34 +264,35 @@ namespace Mist{
         Util::setStreamName(streamName);
       }
     }
-    if (!streamName.size()) {
-      // Reading from standard input
-      meta.reInit("");
 
-      while (input && config->is_active) {
-        input.spool();
-        if (!input.Received().available(8)) {
+    // Reading from standard input
+    if (!streamName.size()) {
+      meta.reInit("");
+      while (dtscReader && config->is_active) {
+        dtscReader.spool();
+        if (!dtscReader.Received().available(8)) {
           Util::sleep(100);
           continue;
         }
-        if (input.Received().copy(4) != "DTSC") {
-          FAIL_MSG("Received a wrong type of packet - '%s'", input.Received().copy(4).c_str());
-          Util::logExitReason(ER_INVALID_DTSC, "received invalid packet on input: %s", input.Received().copy(4).c_str());
+        if (dtscReader.Received().copy(4) != "DTSC") {
+          FAIL_MSG("Received a wrong type of packet - '%s'", dtscReader.Received().copy(4).c_str());
+          Util::logExitReason(ER_INVALID_DTSC, "received invalid packet on input: %s", dtscReader.Received().copy(4).c_str());
           config->is_active = false;
           meta.clear();
           return;
         }
         // Command message
-        std::string toRec = input.Received().copy(8);
+        std::string toRec = dtscReader.Received().copy(8);
         uint32_t rSize = Bit::btohl(toRec.c_str() + 4);
-        if (!input.Received().available(8 + rSize)) {
+        if (!dtscReader.Received().available(8 + rSize)) {
           Util::sleep(100);
           continue; // abort - not enough data yet
         }
-        std::string dataPacket = input.Received().remove(8 + rSize);
+        std::string dataPacket = dtscReader.Received().remove(8 + rSize);
         DTSC::Packet metaPack(dataPacket.data(), dataPacket.size());
         DTSC::Meta nM("", metaPack.getScan());
         meta.merge(nM, true, false);
+
         // Force live mode, for now
         meta.setLive(true);
         meta.setVod(false);
@@ -535,6 +542,9 @@ namespace Mist{
       if (!isInitialized){return false;}
     }
 
+    // Piped input selects once from its header; we return to avoid dropping tracks early
+    if (!streamName.size() && userSelect.size()) { return false; }
+
     meta.reloadReplacedPagesIfNeeded();
     if (!M) { reconnect(); }
     if (!M){
@@ -594,7 +604,7 @@ namespace Mist{
       trackSelectionChanged();
       HIGH_MSG("Adding track %zu", *it);
       userSelect[*it].reload(streamName, *it);
-      if (!userSelect[*it] && streamName.size()) {
+      if (!userSelect[*it]) {
         WARN_MSG("Could not select track %zu, dropping track", *it);
         newSelects.erase(*it);
         userSelect.erase(*it);
@@ -1372,7 +1382,7 @@ namespace Mist{
       if (targetParams.count("recstop") || !M.getLive()){
         size_t mainTrack = getMainSelectedTrack();
         if (mainTrack != INVALID_TRACK_ID){
-          uint64_t stopPos = M.getLastms(mainTrack);
+          uint64_t stopPos = 0xFFFFFFFFFFFFFFFFull;
           if (targetParams.count("recstop")){stopPos = atoll(targetParams["recstop"].c_str());}
           if (!M.getLive() || stopPos <= M.getLastms(mainTrack)){meta.applyLimiter(seekPos, stopPos);}
         }
@@ -1489,7 +1499,7 @@ namespace Mist{
       if (targetParams.count("stop") || !M.getLive()){
         size_t mainTrack = getMainSelectedTrack();
         if (mainTrack != INVALID_TRACK_ID){
-          uint64_t stopPos = M.getLastms(mainTrack);
+          uint64_t stopPos = 0xFFFFFFFFFFFFFFFFull;
           if (targetParams.count("stop")){stopPos = atoll(targetParams["stop"].c_str());}
           if (!M.getLive() || stopPos <= M.getLastms(mainTrack)){
             meta.applyLimiter(seekPos, stopPos);
@@ -1853,13 +1863,10 @@ namespace Mist{
     // Connect to file target, if needed
     if (isFileTarget()){
       isRecordingToFile = true;
-      if (!streamName.size()){
-        if (!input) {
-          WARN_MSG("Recording unconnected %s output to file! Cancelled.", capa["name"].asString().c_str());
-          onFail("Unconnected recording output", true);
-          recEndTrigger();
-          return 2;
-        }
+      if (!streamName.size() && !dtscReader) {
+        onFail("Unconnected recording output", true);
+        recEndTrigger();
+        return 2;
       }
       initialize();
       if (!M.getValidTracks().size() || !userSelect.size() || !keepGoing()){
@@ -1868,7 +1875,7 @@ namespace Mist{
         recEndTrigger();
         return 3;
       }
-      initialSeek();
+      if (!sought) initialSeek();
       // Initialises the playlist if we are segmenting the output with a playlist
       if (targetParams.count("m3u8")){
         if (reInitPlaylist){
@@ -1908,7 +1915,7 @@ namespace Mist{
       Util::streamVariables(newTarget, streamName);
       currentTarget = newTarget;
       if (newTarget == "-"){
-        INFO_MSG("Outputting %s to stdout with %s format", streamName.c_str(),
+        INFO_MSG("Outputting %s to stdout with %s format", streamName.size() ? streamName.c_str() : "stdin",
                  capa["name"].asString().c_str());
       }else{
         if (!Util::externalWriter(newTarget, myConn, targetParams.count("append"))) {
@@ -1916,7 +1923,7 @@ namespace Mist{
           recEndTrigger();
           return 3;
         }
-        INFO_MSG("Recording %s to %s with %s format", streamName.c_str(),
+        INFO_MSG("Recording %s to %s with %s format", streamName.empty() ? "stdin" : streamName.c_str(),
                  newTarget.c_str(), capa["name"].asString().c_str());
       }
       parseData = true;
@@ -1940,6 +1947,7 @@ namespace Mist{
       evLp.addSendSocket(myConn);
       myConn.onClose([&](int fd) { evLp.remove(fd); });
     }
+
     maxWait = 2000;
     size_t suggestedWait = 0;
     if (keepGoing() && wantRequest && myConn.Received().size()) {
@@ -1976,7 +1984,8 @@ namespace Mist{
         maxWait = avgBetweenPackets * 0.9;
         // slow down processing, if real time speed is wanted
         if (parseData){
-          nTime = buffer.nonGhost();
+          // Piped input is paced on the packet waiting in inputBuffer, as it has no buffer
+          nTime = inputBuffer.size() ? inputBuffer.front().getTime() : buffer.nonGhost();
           if (realTime){
             if (nTime){
               uint64_t tTime = targetTime();
@@ -1988,8 +1997,8 @@ namespace Mist{
                 maxWait = 0;
               }
             }
-          }else if (nTime){
-            // Max speed playback: no waiting at all if we have non-ghost packets
+          } else if (nTime || !streamName.size()) {
+            // Max speed playback: no waiting at all if we have non-ghost packets or piped input
             maxWait = 0;
           }
         } else if (wantRequest) {
@@ -2054,6 +2063,17 @@ namespace Mist{
           lastPacketTime = thisTime;
           if (firstPacketTime == 0xFFFFFFFFFFFFFFFFull){
             firstPacketTime = lastPacketTime;
+            // Piped input skips initialSeek, so the recording limits it would set up start from the first packet here
+            if (!streamName.size()) {
+              if (targetParams.count("split")) {
+                targetParams["nxt-split"] =
+                  JSON::Value((int64_t)(firstPacketTime + atoll(targetParams["split"].c_str()) * 1000)).asString();
+              }
+              if (targetParams.count("duration")) {
+                targetParams["recstop"] =
+                  JSON::Value((int64_t)(firstPacketTime + atoll(targetParams["duration"].c_str()) * 1000)).asString();
+              }
+            }
           }
           interPacketTimes[packetCounter%10] = thisBootMs - lastPacketBootMs;
           avgBetweenPackets = 0;
@@ -2406,82 +2426,125 @@ namespace Mist{
   /// Default implementation does nothing, but may be overridden by child classes to do things.
   void Output::invalidateTrackPage(size_t trackId) {}
 
+  /// Piped lookahead where all selected A/V tracks have data past fromTime + needsLookAhead, or buffer is 5s past that.
+  bool Output::lookAheadSatisfied(uint64_t fromTime) const {
+    uint64_t newest = inputBuffer.size() ? inputBuffer.back().getTime() : 0;
+    if (newest > fromTime + needsLookAhead + 5000) { return true; }
+    for (const auto & it : userSelect) {
+      const std::string type = M.getType(it.first);
+      if (type != "audio" && type != "video") { continue; }
+      auto t = inputTrackTime.find(it.first);
+      if (t == inputTrackTime.end() || t->second <= fromTime + needsLookAhead) { return false; }
+    }
+    return true;
+  }
+
   /// Attempts to prepare a new packet for output.
   /// If it returns true and thisPacket evaluates to false, playback has completed.
   /// Could be called repeatedly in a loop if you really really want a new packet.
+  /// \returns true if thisPacket was filled with the next packet.
   /// \returns 0 if a packet was filled, suggested wait time in milliseconds otherwise
   size_t Output::prepareNext(){
-    // Handle reading from standard input, if connected
-    if (input || inputBuffer.size()) {
-      if (needsLookAhead) {
-        uint64_t timeA = 0, timeB = 0;
+    Socket::Buffer & dtscData = dtscReader.Received();
+    if (dtscReader || dtscData.size() || inputBuffer.size()) {
+      // Hold packets back for lookahead, or in realtime mode so the main loop can wait for the next one
+      bool holdBack = needsLookAhead || realTime;
+      while (true) {
         if (inputBuffer.size()) {
-          timeA = inputBuffer.front().getTime();
-          timeB = inputBuffer.back().getTime();
-          if (!input || timeB - timeA > needsLookAhead) {
-            thisPacket = inputBuffer.front();
+          bool inputDone = !dtscReader && !dtscData.size();
+          uint64_t timeA = inputBuffer.front().getTime();
+          uint64_t timeB = inputBuffer.back().getTime();
+          if (inputDone ||
+              (needsLookAhead ? (timeB - timeA > needsLookAhead && lookAheadSatisfied(timeA)) : inputBuffer.size() > 1)) {
+            if (realTime && timeA > targetTime()) { return timeA - targetTime(); }
+            thisPacket.swap(inputBuffer.front());
+            thisTime = thisPacket.getTime();
+            thisIdx = M.trackIDToIndex(thisPacket.getTrackId());
+            thisPacket.getString("data", thisData, thisDataLen);
+            // Do a little swappy dance to keep the memory allocations for later
+            reusableBuffer.push_front(DTSC::Packet());
+            reusableBuffer.front().swap(inputBuffer.front());
             inputBuffer.pop_front();
-          } else {
-            if (input) {
-              thisPacket.reInit(input);
-              if (thisPacket) {
-                if (thisPacket.getVersion() == DTSC::DTCM) { return false; }
-                if (thisPacket.getVersion() == DTSC::DTSC_HEAD) { return false; }
-                inputBuffer.push_back(thisPacket);
-                thisTime = thisPacket.getTime();
-                thisIdx = M.trackIDToIndex(thisPacket.getTrackId());
-
-                char *data;
-                size_t dataLen;
-                thisPacket.getString("data", data, dataLen);
-                meta.update(thisTime, thisPacket.getInt("offset"), thisIdx, dataLen, 0, thisPacket.getFlag("keyframe"));
-              }
-            }
-            return false;
+            return 0;
           }
-        } else {
-          INFO_MSG("Building up buffer... (empty)");
-          if (input) {
-            thisPacket.reInit(input);
-            if (thisPacket) {
-              if (thisPacket.getVersion() == DTSC::DTCM) { return false; }
-              if (thisPacket.getVersion() == DTSC::DTSC_HEAD) { return false; }
-              inputBuffer.push_back(thisPacket);
-              thisTime = thisPacket.getTime();
-              thisIdx = M.trackIDToIndex(thisPacket.getTrackId());
-
-              char *data;
-              size_t dataLen;
-              thisPacket.getString("data", data, dataLen);
-              meta.update(thisTime, thisPacket.getInt("offset"), thisIdx, dataLen, 0, thisPacket.getFlag("keyframe"));
-            }
-          }
-          return false;
         }
-      } else {
-        thisPacket.reInit(input);
-      }
-      if (!thisPacket) { return false; }
-      if (thisPacket.getVersion() == DTSC::DTCM) { return false; }
-      if (thisPacket.getVersion() == DTSC::DTSC_HEAD) { return false; }
-      thisTime = thisPacket.getTime();
-      thisIdx = M.trackIDToIndex(thisPacket.getTrackId());
 
-      char *data;
-      size_t dataLen;
-      thisPacket.getString("data", data, dataLen);
-      if (!needsLookAhead) {
-        meta.update(thisTime, thisPacket.getInt("offset"), thisIdx, dataLen, 0, thisPacket.getFlag("keyframe"));
-      }
-      INSANE_MSG("Read packet: %" PRIu64 " -> %" PRIu64 "@%" PRIu64 ": %zu", thisPacket.getTrackId(), thisIdx, thisTime,
-                 userSelect.count(thisIdx));
-      return userSelect.count(thisIdx);
+        // Spool until a full packet is buffered, or nothing more can be read right now
+        size_t pktLen = 0;
+        while (true) {
+          std::string hdr = dtscData.copy(8);
+          pktLen = hdr.size() ? 8 + Bit::btohl(hdr.data() + 4) : 0;
+          if (pktLen && dtscData.available(pktLen)) { break; }
+          if (!dtscReader.spool()) {
+            if (dtscReader) { return 1; }
+            if (dtscData.size()) {
+              WARN_MSG("Discarding truncated packet at end of input");
+              dtscData.clear();
+            }
+            // Flush whatever is still held back
+            if (inputBuffer.size()) { break; }
+            return 1;
+          }
+        }
+        if (!dtscData.size()) { continue; }
+
+        dtscBuffer.truncate(0);
+        dtscData.remove(dtscBuffer, pktLen);
+        // Swap the backing storage of thisPacket with dtscBuffer - zero copy operation
+        thisPacket.reInit(dtscBuffer);
+        if (!thisPacket) { return 2000; }
+
+        // Ignore commands and stream headers
+        /// \TODO Handle stream header updates, perhaps?
+        if (thisPacket.getVersion() == DTSC::DTCM) { continue; }
+        if (thisPacket.getVersion() == DTSC::DTSC_HEAD) { continue; }
+
+        thisTime = thisPacket.getTime();
+        thisIdx = M.trackIDToIndex(thisPacket.getTrackId());
+        thisPacket.getString("data", thisData, thisDataLen);
+
+        // Raw (fixed frame size) tracks keep their frames embedded in the metadata instead of keys/parts
+        if (M.hasEmbeddedFrames(thisIdx)) {
+          meta.storeFrame(thisIdx, thisTime, thisData, thisDataLen);
+        } else {
+          meta.update(thisTime, thisPacket.getInt("offset"), thisIdx, thisDataLen, 0, thisPacket.getFlag("keyframe"));
+        }
+
+        // Ignore packets that are not selected
+        if (!userSelect.count(thisIdx)) { continue; }
+        // Store the highest timestamp seen for each track
+        if (!inputTrackTime.count(thisIdx) || inputTrackTime[thisIdx] < thisTime) {
+          inputTrackTime[thisIdx] = thisTime;
+        }
+        // Immediately return the packet if we're not holding back packets for lookahead
+        if (!holdBack) { return 0; }
+
+        // Start realtime playback from the first packet, rather than from timestamp zero
+        if (realTime && firstPacketTime == 0xFFFFFFFFFFFFFFFFull && !inputBuffer.size()) { resetTiming(thisTime); }
+
+        // Keep held back packets in (time, track) order, as fragmented MP4 and others expect
+        auto pos = inputBuffer.end();
+        while (pos != inputBuffer.begin()) {
+          const DTSC::Packet & prev = *(pos - 1);
+          if (prev.getTime() < thisTime || (prev.getTime() == thisTime && M.trackIDToIndex(prev.getTrackId()) <= thisIdx)) {
+            break;
+          }
+          --pos;
+        }
+        // The swap ensures zero-copy behaviour for the backing memory
+        auto newPkt = inputBuffer.insert(pos, DTSC::Packet());
+        if (reusableBuffer.size()) {
+          newPkt->swap(reusableBuffer.front());
+          reusableBuffer.pop_front();
+        }
+        newPkt->swap(thisPacket);
+      } // Loop never exits - only returns immediately.
     }
 
+    // All other (non-stdin) input handled in the rest of the function
     lastReadAttemptWasAtLivePoint = false;
     size_t bufSize = buffer.size();
     if (!bufSize) {
-      // All other (non-stdin) input handled in the rest of the function
       thisPacket.null();
       INFO_MSG("Buffer completely played out");
       return 0;

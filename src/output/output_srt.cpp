@@ -9,7 +9,7 @@
 
 namespace Mist{
   OutSRT::OutSRT(Socket::Connection & conn, Util::Config & _cfg, JSON::Value & _capa) : HTTPOutput(conn, _cfg, _capa) {
-    realTime = 0;
+    if (!targetParams.count("realtime")) { realTime = 0; }
     filter_from = 0;
     filter_to = 0;
     index = 0;

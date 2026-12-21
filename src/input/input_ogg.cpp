@@ -1,10 +1,7 @@
 #include "input_ogg.h"
-#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
-#include <iostream>
 #include <mist/bitstream.h>
 #include <mist/defines.h>
 #include <mist/ogg.h>
@@ -51,18 +48,24 @@ namespace Mist{
   }
 
   bool InputOGG::checkArguments(){
-    if (config->getString("input") == "-"){
-      std::cerr << "Input from stream not yet supported" << std::endl;
-      return false;
-    }
     return true;
   }
 
   bool InputOGG::preRun(){
+    std::string inputPath = config->getString("input");
+    if (inputPath == "-") {
+      inFile = stdin;
+      // Regular files redirected to stdin can seek; pipes cannot
+      if (fseek(inFile, 0, SEEK_CUR)) {
+        Util::logExitReason(ER_FORMAT_SPECIFIC, "OGG input requires a seekable source, and stdin is not seekable");
+        return false;
+      }
+      return true;
+    }
     // open File
-    inFile = fopen(config->getString("input").c_str(), "r");
+    inFile = fopen(inputPath.c_str(), "r");
     if (!inFile){
-      Util::logExitReason(ER_READ_START_FAILURE, "Opening input '%s' failed", config->getString("input").c_str());
+      Util::logExitReason(ER_READ_START_FAILURE, "Opening input '%s' failed", inputPath.c_str());
       return false;
     }
     return true;

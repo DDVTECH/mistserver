@@ -272,6 +272,8 @@ namespace Mist{
   bool Input::checkHeaderTimes(const HTTP::URL & streamFile, uint64_t streamTime) {
     /// \todo implement remote URLs ~properly~
     if (!streamTime && !streamFile.isLocalPath()) return true;
+    if (streamFile.path == "-") return true;
+
     const std::string & f = streamFile.getFilePath();
 
     struct stat srtStream;
@@ -413,7 +415,7 @@ namespace Mist{
       return 0;
     }
 
-    INFO_MSG("Input booting");
+    HIGH_MSG("Input booting");
 
     //Check if the input uses the name-based-override, and strip it
     {
@@ -579,6 +581,10 @@ namespace Mist{
       unsetenv("PARENT_PID");
     }
 
+    // Standalone conversions have no stream name; describe them by their input instead
+    std::string inLabel = "stream " + streamName;
+    if (streamName.empty()) inLabel = config->getString("input") == "-" ? "stdin" : config->getString("input");
+
     while (config->is_active){
       pid_t pid = Util::Procs::StartPiped(argv);
       if (!pid) {
@@ -589,7 +595,7 @@ namespace Mist{
         pullLock.unlink();
         return 2;
       }
-      HIGH_MSG("Waiting for child for stream %s", streamName.c_str());
+      HIGH_MSG("Waiting for child for %s", inLabel.c_str());
       // wait for the process to exit
       int status;
       bool wasClean = false;
@@ -606,14 +612,14 @@ namespace Mist{
             WARN_MSG("Error %d: %s", errno, strerror(errno));
           }else{
             if (WIFCONTINUED(status)){
-              WARN_MSG("Input for stream %s continued", streamName.c_str());
+              WARN_MSG("Input for %s continued", inLabel.c_str());
               continue;
             }
           }
           break;
         }
         if (!config->is_active){
-          INFO_MSG("Shutting down input for stream %s because of signal interrupt...", streamName.c_str());
+          INFO_MSG("Shutting down input for %s because of signal interrupt...", inLabel.c_str());
           Util::Procs::Stop(pid);
         }
         if (ppid.size() && config->getString("input").find("push://INTERNAL") != std::string::npos) {
@@ -628,19 +634,18 @@ namespace Mist{
         }
         if (!ret) { Util::sleep(500); }
       }
-      HIGH_MSG("Done waiting for child for stream %s", streamName.c_str());
+      HIGH_MSG("Done waiting for child for %s", inLabel.c_str());
       // if the exit was clean, don't restart it
       int exitCode = WIFEXITED(status)?WEXITSTATUS(status):-1;
+      if (!wasClean && WIFSIGNALED(status)) {
+        WARN_MSG("Child process %u was killed by signal %d (%s)", pid, WTERMSIG(status), strsignal(WTERMSIG(status)));
+      }
       if (wasClean || exitCode == 0 || exitCode == 1){
-        HIGH_MSG("Input for stream %s shut down cleanly", streamName.c_str());
+        HIGH_MSG("Input for %s shut down cleanly", inLabel.c_str());
         break;
       }
-      if (WIFSIGNALED(status)) {
-        WARN_MSG("Input for stream %s shut down by signal %d", streamName.c_str(), WTERMSIG(status));
-      }
-      if (WIFSTOPPED(status)) {
-        WARN_MSG("Input for stream %s stopped by signal %d", streamName.c_str(), WSTOPSIG(status));
-      }
+      if (WIFSIGNALED(status)) { WARN_MSG("Input for %s shut down by signal %d", inLabel.c_str(), WTERMSIG(status)); }
+      if (WIFSTOPPED(status)) { WARN_MSG("Input for %s stopped by signal %d", inLabel.c_str(), WSTOPSIG(status)); }
       if (playerLock){
         char pageName[NAME_BUFFER_SIZE];
         snprintf(pageName, NAME_BUFFER_SIZE, SHM_STREAM_STATE, streamName.c_str());
@@ -685,15 +690,14 @@ namespace Mist{
       }
       
       #if DEBUG >= DLVL_DEVEL
-      WARN_MSG(
-          "Input for stream %s uncleanly shut down (exited %d)! Aborting restart; this is a development build.",
-          streamName.c_str(), exitCode);
+      WARN_MSG("Input for %s uncleanly shut down (exited %d)! Aborting restart; this is a development build.",
+               inLabel.c_str(), exitCode);
       break;
       #else
       if (config->is_active){
-        WARN_MSG("Input for stream %s uncleanly shut down! Cleaning and restarting...", streamName.c_str());
+        WARN_MSG("Input for %s uncleanly shut down! Cleaning and restarting...", inLabel.c_str());
       }else{
-        WARN_MSG("Input for stream %s uncleanly killed, cleaning up...", streamName.c_str());
+        WARN_MSG("Input for %s uncleanly killed, cleaning up...", inLabel.c_str());
       }
       onCrash();
       if (config->is_active){
@@ -733,16 +737,17 @@ namespace Mist{
       pullLock.unlink();
     }
 
-    HIGH_MSG("Angel process for %s exiting", streamName.c_str());
+    HIGH_MSG("Angel process for %s exiting", inLabel.c_str());
     return 0;
   }
 
   int Input::run(){
+    if (!streamName.size()) { setenv("STANDALONE", "1", 0); }
     Comms::sessionConfigCache();
     if (streamStatus){streamStatus.mapped[0] = STRMSTAT_BOOT;}
-    bool headerFresh = checkHeaderTimes(HTTP::localURIResolver().link(config->getString("input")));
+    headerStale = !checkHeaderTimes(HTTP::localURIResolver().link(config->getString("input")));
     // First needHeader calls readExistingHeader, which checks for a .dtsh either next to the file or in the cache
-    if (!headerFresh || needHeader()) {
+    if (needHeader()) {
       uint64_t timer = Util::getMicros();
       if (!readHeader() || (!M && needsLock())){
         Util::logExitReason(ER_READ_START_FAILURE, "Reading header for '%s' failed", config->getString("input").c_str());
@@ -752,7 +757,7 @@ namespace Mist{
       if (meta.getUUID().empty()) { meta.setUUID(Util::generateUUID()); }
       INFO_MSG("Created header in %.3f ms (%zu tracks)", (double)timer/1000.0, M?M.trackCount():(size_t)0);
       // Write the header to the cache, or if that fails write next to the file itself
-      if (!Cache::cacheWrite(config->getString("input") + ".dtsh", [this](int fd) {
+      if (config->getString("input") != "-" && !Cache::cacheWrite(config->getString("input") + ".dtsh", [this](int fd) {
         Socket::Connection conn(Socket::clone{}, fd);
         M.send(conn);
       }, timer / 1000, streamName)) {
@@ -768,7 +773,7 @@ namespace Mist{
 
     postHeader();
     if (config->getBool("headeronly")){return 0;}
-    if (M && M.getVod()){
+    if (M && M.getVod() && M.trackCount()) {
       meta.removeEmptyTracks();
       parseHeader();
       INFO_MSG("Header parsed, %zu tracks", M.getValidTracks().size());
@@ -776,7 +781,7 @@ namespace Mist{
 
     if (!streamName.size()){
       // If we don't have a stream name, that means we're in stand-alone conversion mode.
-      MEDIUM_MSG("Starting convert");
+      INFO_MSG("Starting convert");
       convert();
     }else if (!needsLock()){
       // We have a name and aren't the sole process. That means we're streaming live data to a
@@ -792,11 +797,35 @@ namespace Mist{
   }
 
   void Input::convert(){
+    bool streamInput = !M;
+    if (streamInput) {
+      meta.reInit("", false);
+      if (!openStreamSource()) {
+        Util::logExitReason(ER_READ_START_FAILURE, "Unable to connect to source");
+        return;
+      }
+      parseStreamHeader();
+    }
+
+    std::set<size_t> vTrks = M.getValidTracks();
+    if (!vTrks.size()) {
+      FAIL_MSG("No valid tracks found in input, aborting conversion");
+      Util::logExitReason(ER_READ_START_FAILURE, "no valid tracks in input");
+      if (streamInput) { closeStreamSource(); }
+      return;
+    }
+
     std::string fileName = config->getString("output");
-    int outFD = STDOUT_FILENO;
-    if (fileName != "-") { Util::externalWriter(fileName, outFD); }
-    Socket::Connection outData(outFD, -1);
-    INFO_MSG("Starting conversion, writing to %s", fileName.c_str());
+    Socket::Connection outData(STDOUT_FILENO, -1);
+    if (fileName != "-" && !Util::externalWriter(fileName, outData)) {
+      FAIL_MSG("Failed to open file %s for writing DTSC out! aborting...", fileName.c_str());
+      if (streamInput) { closeStreamSource(); }
+      return;
+    }
+
+    // Stdout writes wait for the reader, other outputs buffer
+    outData.setBlocking(fileName == "-");
+    MEDIUM_MSG("Starting conversion, writing to %s", fileName == "-" ? "stdout" : fileName.c_str());
 
     // Create local-only non-shared metadata instance
     DTSC::Meta outMeta("");
@@ -805,23 +834,16 @@ namespace Mist{
     outMeta.setLive(true);
     outMeta.setVod(false);
 
-    ////If we're live, the copy will be live without VoD.
-    ////If we're not live, the copy will be VoD without live.
-    // outMeta.setLive(M.getLive());
-    // outMeta.setVod(!M.getLive());
-
     // Copy valid track properties from original, without content
     outMeta.merge(M, false, false);
-    std::set<size_t> vTrks = M.getValidTracks();
     std::map<size_t, uint64_t> lastTimes;
-    for (std::set<size_t>::const_iterator it = vTrks.begin(); it != vTrks.end(); ++it) { lastTimes[*it] = 0; }
+    for (size_t it : vTrks) { lastTimes[it] = 0; }
 
     if (outMeta.getLive()) {
-      // If live, write out header without data
-      outMeta.send(outData, true, vTrks, true);
+      outMeta.send(outData, true, outMeta.getValidTracks(), true);
     } else {
-      // If non-live, create data representation inside header as well
       FAIL_MSG("Writing DTSC out not yet supported for non-live inputs!");
+      if (streamInput) { closeStreamSource(); }
       return;
     }
 
@@ -840,7 +862,7 @@ namespace Mist{
         if (thisTime < lastTimes[thisIdx]) {
           WARN_MSG("Packet ordering fault for track %zu: %" PRIu64 " < %" PRIu64, thisIdx, thisTime, lastTimes[thisIdx]);
         }
-        DTSC::Packet p(srtPack, thisIdx + 1);
+        DTSC::Packet p(srtPack, outMeta.trackIDToIndex(M.getID(thisIdx)) + 1);
         outData.SendNow(p.getData(), p.getData().size());
         ++pktCount;
         lastTimes[srtTrack] = thisTime;
@@ -848,19 +870,76 @@ namespace Mist{
       }
     }
 
+    // Track interleaving used for playlist-based inputs
+    if (!tracksInterleaved()) {
+      convertPerTrack(outData, vTrks, outMeta);
+      if (streamInput) { closeStreamSource(); }
+      return;
+    }
+
+    // Non-blocking output buffers what a stalled reader cannot take, up to 16MiB; then we block until it drains
+    const size_t maxOutBuffer = 16 * 1024 * 1024;
+    Event::Loop outLoop;
+    outLoop.addSendSocket(outData);
+
     seek(0);
     getNext();
     while (thisPacket){
+      if (!lastTimes.count(thisIdx)) {
+        getNext();
+        continue;
+      }
       if (thisTime < lastTimes[thisIdx]) {
         WARN_MSG("Packet ordering fault for track %zu: %" PRIu64 " < %" PRIu64, thisIdx, thisTime, lastTimes[thisIdx]);
       }
-      DTSC::Packet p(thisPacket, thisIdx + 1);
+      DTSC::Packet p(thisPacket, outMeta.trackIDToIndex(M.getID(thisIdx)) + 1);
       outData.SendNow(p.getData(), p.getData().size());
+      while (outData && outData.sendingBlocked(maxOutBuffer) >= maxOutBuffer) { outLoop.await(1000); }
+      if (!outData) {
+        // Whoever was reading our output went away; no point in continuing
+        INFO_MSG("Output closed after %zu packets at time %" PRIu64, pktCount, thisTime);
+        Util::logExitReason(ER_CLEAN_REMOTE_CLOSE, "output closed");
+        if (streamInput) { closeStreamSource(); }
+        return;
+      }
       ++pktCount;
       lastTimes[thisIdx] = thisTime;
       getNext();
     }
+    while (outData && outData.sendingBlocked(1)) { outLoop.await(1000); }
     INFO_MSG("Reached end of input after %zu packets at time %" PRIu64, pktCount, thisTime);
+    Util::logExitReason(ER_CLEAN_EOF, "reached end of input");
+    if (streamInput) { closeStreamSource(); }
+  }
+
+  /// Converts in time windows, reading each track separately, so tracks from separate sources get interleaved
+  void Input::convertPerTrack(Socket::Connection & outData, const std::set<size_t> & tracks, const DTSC::Meta & outMeta) {
+    const uint64_t windowMs = 10000;
+    uint64_t endTime = 0;
+    for (size_t idx : tracks) { endTime = std::max(endTime, M.getLastms(idx)); }
+    std::multimap<std::pair<uint64_t, size_t>, DTSC::Packet> window;
+    auto readWindow = [&](size_t idx, uint64_t start) {
+      seek(start, idx);
+      for (getNext(idx); thisPacket && thisTime < start + windowMs; getNext(idx)) {
+        if (thisTime < start) { continue; }
+        window.emplace(std::make_pair(thisTime, thisIdx), DTSC::Packet(thisPacket, outMeta.trackIDToIndex(M.getID(thisIdx)) + 1));
+      }
+    };
+    size_t pktCount = 0;
+    for (uint64_t start = 0; start <= endTime && config->is_active; start += windowMs) {
+      for (size_t idx : tracks) { readWindow(idx, start); }
+      for (const auto & P : window) {
+        outData.SendNow(P.second.getData(), P.second.getData().size());
+        if (!outData) {
+          INFO_MSG("Output closed after %zu packets at time %" PRIu64, pktCount, P.first.first);
+          Util::logExitReason(ER_CLEAN_REMOTE_CLOSE, "output closed");
+          return;
+        }
+        ++pktCount;
+      }
+      window.clear();
+    }
+    INFO_MSG("Reached end of input after %zu packets at time %" PRIu64, pktCount, endTime);
     Util::logExitReason(ER_CLEAN_EOF, "reached end of input");
   }
 
@@ -886,7 +965,7 @@ namespace Mist{
     if (!Util::exitReason[0]){
       INFO_MSG("Input closing without a set exit reason");
     }else if(strncmp(Util::mRExitReason, "CLEAN", 5) == 0){
-      INFO_MSG("Input closing cleanly with reason: %s", Util::exitReason);
+      MEDIUM_MSG("Input closing cleanly with reason: %s", Util::exitReason);
       returnCode = 0; 
     }else{
       WARN_MSG("Input closing unclean, reason: %s", Util::exitReason);
@@ -901,12 +980,22 @@ namespace Mist{
   /// Checks in the server configuration if this stream is set to always on or not.
   /// Returns true if it is, or if the stream could not be found in the configuration.
   /// If the compiled default debug level is < INFO, instead returns false if the stream is not found.
+  /// Note that this function is never called for "convert()"-mode inputs.
   bool Input::isAlwaysOn(){
     bool ret = true;
     std::string strName = streamName.substr(0, (streamName.find_first_of("+ ")));
 
     char tmpBuf[NAME_BUFFER_SIZE];
     snprintf(tmpBuf, NAME_BUFFER_SIZE, SHM_STREAM_CONF, strName.c_str());
+    // Do a non-blocking check if there is stream config
+    IPC::sharedPage tmpPage(tmpBuf, 0, false, false);
+    if (!tmpPage.mapped) {
+      // If we can't open the page, assume always on, except for debug builds
+#if DEBUG < DLVL_DEVEL
+      return false;
+#endif
+      return true;
+    }
     Util::DTSCShmReader rStrmConf(tmpBuf);
     DTSC::Scan streamCfg = rStrmConf.getScan();
     if (streamCfg){
@@ -1032,7 +1121,7 @@ namespace Mist{
     // This is overriden by certain inputs (buffer, HLS, more) where there is different logic
     // for updating 'activityCounter'
     if (updateActCtr){
-      if ((connectedUsers || isAlwaysOn()) && M.getValidTracks().size()){activityCounter = Util::bootSecs();}
+      if ((connectedUsers || isAlwaysOn()) && M && M.getValidTracks().size()) { activityCounter = Util::bootSecs(); }
     }
 
     // We keep running in serve mode if the config is still active AND either
@@ -1853,6 +1942,7 @@ namespace Mist{
   }
 
   bool Input::readExistingHeader(){
+    if (headerStale) { return false; }
     if (!config->getBool("realtime")){
       char pageName[NAME_BUFFER_SIZE];
       snprintf(pageName, NAME_BUFFER_SIZE, SHM_STREAM_META, config->getString("streamname").c_str());
@@ -1868,13 +1958,15 @@ namespace Mist{
       }
     }
     // Try to read any existing DTSH file
+    if (config->getString("input") == "-") { return false; }
     std::string fileName = config->getString("input") + ".dtsh";
     Util::ResizeablePointer scanBuf;
 
-    INFO_MSG("Loading metadata for stream '%s' from file '%s'", streamName.c_str(), fileName.c_str());
+    INFO_MSG("Loading metadata for stream %sfrom file '%s'",
+             streamName.size() ? ("\'" + streamName + "\' ").c_str() : "", fileName.c_str());
     int fd = Cache::cacheRead(fileName);
     if (fd != -1) {
-      Socket::Connection cacheConn(fd);
+      Socket::Connection cacheConn(-1, fd);
       cacheConn.setBlocking(true);
       while (cacheConn && cacheConn.spool()) cacheConn.Received().remove(scanBuf, cacheConn.Received().bytes());
       if (!scanBuf.size()) return false;
@@ -1899,6 +1991,10 @@ namespace Mist{
     if (meta.version != DTSH_VERSION){
       INFO_MSG("Updating wrong version header file from version %u to %u", meta.version, DTSH_VERSION);
       meta.clear();
+      return false;
+    }
+    if (!meta.getValidTracks(false).size()) {
+      INFO_MSG("Cached header contains no valid tracks, regenerating");
       return false;
     }
     return meta;

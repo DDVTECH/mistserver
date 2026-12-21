@@ -194,6 +194,10 @@ void sinkThread(){
   Mist::ProcessSink in(&co);
   co.getOption("output", true).append("-");
 
+  std::string streamName = opt["sink"].asString();
+  if (!streamName.size()) { streamName = opt["source"].asStringRef(); }
+  Util::streamVariables(streamName, opt["source"].asStringRef());
+
   {
     std::unique_lock<std::mutex> lk(ffMutex);
     co.activate();
@@ -203,6 +207,8 @@ void sinkThread(){
     std::unique_lock<std::mutex> lk(ffMutex);
     ffCV.wait(lk, []() { return ffoutput != -1 || !co.is_active; });
   }
+
+  if (streamName == "-") { return; }
 
   MEDIUM_MSG("Running sink thread...");
   in.setInFile(ffoutput);
@@ -239,6 +245,8 @@ void sourceThread(){
     std::unique_lock<std::mutex> lk(ffMutex);
     ffCV.wait(lk, []() { return ffinput != -1 || !conf.is_active; });
   }
+
+  if (opt["source"].asStringRef() == "-") { return; }
 
   Socket::Connection c(ffinput, -1);
   Mist::ProcessSource out(c, conf, capa);
@@ -654,8 +662,8 @@ int main(int argc, char *argv[]){
 
 
   const std::string & srcStrm = opt["source"].asStringRef();
-  //connect to source metadata
-  DTSC::Meta M(srcStrm, false);
+  // connect to source metadata, unless reading from stdin
+  DTSC::Meta M(srcStrm == "-" ? "" : srcStrm, false);
 
   //find source video track
   std::map<std::string, std::string> targetParams;
@@ -705,7 +713,8 @@ int main(int argc, char *argv[]){
   }
   size_t sourceIdx = INVALID_TRACK_ID;
   size_t sleeps = 0;
-  while (++sleeps < 60 && (sourceIdx == INVALID_TRACK_ID || (Enc.isVideo && (!M.getWidth(sourceIdx) || !M.getHeight(sourceIdx))))){
+  while (srcStrm != "-" && ++sleeps < 60 &&
+         (sourceIdx == INVALID_TRACK_ID || (Enc.isVideo && (!M.getWidth(sourceIdx) || !M.getHeight(sourceIdx))))) {
     M.reloadReplacedPagesIfNeeded();
     std::set<size_t> vidTrack = Util::wouldSelect(M, targetParams, sourceCapa);
     sourceIdx = vidTrack.size() ? (*(vidTrack.begin())) : INVALID_TRACK_ID;
@@ -713,13 +722,11 @@ int main(int argc, char *argv[]){
       Util::sleep(250);
     }
   }
-  if (sourceIdx == INVALID_TRACK_ID || (Enc.isVideo && (!M.getWidth(sourceIdx) || !M.getHeight(sourceIdx)))){
+  if (srcStrm != "-" && (sourceIdx == INVALID_TRACK_ID || (Enc.isVideo && (!M.getWidth(sourceIdx) || !M.getHeight(sourceIdx))))) {
     FAIL_MSG("No valid source track!");
     return 1;
   }
-  if (Enc.isVideo){
-    Enc.setResolution(M.getWidth(sourceIdx), M.getHeight(sourceIdx));
-  }
+  if (Enc.isVideo && srcStrm != "-") { Enc.setResolution(M.getWidth(sourceIdx), M.getHeight(sourceIdx)); }
 
   // stream which connects to input
   std::thread source(sourceThread);
@@ -738,8 +745,8 @@ int main(int argc, char *argv[]){
   }
   ffCV.notify_all();
 
-  if (ffinput != -1) { close(ffinput); }
-  if (ffoutput != -1) { close(ffoutput); }
+  if (ffinput > STDERR_FILENO) { close(ffinput); }
+  if (ffoutput > STDERR_FILENO) { close(ffoutput); }
 
   sink.join();
   HIGH_MSG("sink thread joined")
@@ -787,12 +794,12 @@ namespace Mist{
   }
 
   bool OutENC::buildVideoCommand(){
-    if (!res_x){
-      FAIL_MSG("Resolution is not set!");
+    bool requiresOverlay = opt["sources"].size() > 1;
+    if (requiresOverlay && !res_x) {
+      FAIL_MSG("Resolution is required when using overlays!");
       return false;
     }
-
-    MEDIUM_MSG("source resolution: %dx%d", res_x, res_y);
+    MEDIUM_MSG("source resolution: %dx%d%s", res_x, res_y, res_x ? "" : " (not set, preserving source resolution)");
 
     // Init variables used to construct the FFMPEG command
     char in[255] = "";
@@ -805,7 +812,6 @@ namespace Mist{
     std::string options = ""; //< Transcode params
 
     // Init filter graph
-    bool requiresOverlay = opt["sources"].size() > 1;
     if (requiresOverlay){
       // Complex filter graph: overlay each source over a black background
       s_base.append(" -f lavfi");
@@ -813,7 +819,7 @@ namespace Mist{
       char in[50] = "";
       sprintf(in, " -i color=c=black:s=%dx%d", res_x, res_y);
       s_input = in;
-    }else{
+    } else if (res_x) {
       // Simple filter graph
       s_filter = " -vf ";
     }
@@ -886,7 +892,7 @@ namespace Mist{
       s_scale = s_scale.substr(1); //< Remove `;` char at the start
       sprintf(ov, ";[out]scale=%d:%d,setsar=1:1[out] -map [out]", res_x, res_y);
       s_overlay.append(ov);
-    }else{
+    } else if (res_x) {
       sprintf(ov, "scale=%d:%d,setsar=1:1", res_x, res_y);
       s_scale.append(ov);
     }
@@ -1130,6 +1136,14 @@ namespace Mist{
     {
       std::unique_lock<std::mutex> lk(ffMutex);
       ffCV.wait(lk, []() { return conf.is_active && co.is_active; });
+
+      std::string streamName = opt["sink"].asString();
+      if (!streamName.size()) { streamName = opt["source"].asStringRef(); }
+      Util::streamVariables(streamName, opt["source"].asStringRef());
+
+      if (opt["source"].asStringRef() == "-") { ffinput = STDIN_FILENO; }
+      if (streamName == "-") { ffoutput = STDOUT_FILENO; }
+
       ffpid = Util::Procs::StartPiped(args, &ffinput, &ffoutput, &fferr);
       if (!ffpid) { return; }
     }

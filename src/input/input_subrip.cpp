@@ -4,6 +4,7 @@ namespace Mist{
 
   InputSubRip::InputSubRip(Util::Config *cfg) : Input(cfg){
     vtt = false;
+    isPiped = false;
     capa["name"] = "SubRip";
     capa["decs"] =
         "This input allows streaming of SubRip (SRT and WebVTT) subtitle files as Video on Demand.";
@@ -20,23 +21,23 @@ namespace Mist{
   }
 
   bool InputSubRip::preRun(){
+    std::string inputPath = config->getString("input");
+    if (isPiped) {
+      source = &std::cin;
+      return true;
+    }
+    source = &fileSource;
     fileSource.close();
-    fileSource.open(config->getString("input").c_str());
+    fileSource.open(inputPath.c_str());
     if (!fileSource.is_open()){
-      Util::logExitReason(ER_READ_START_FAILURE, "Could not open file %s: %s", config->getString("input").c_str(), strerror(errno));
+      Util::logExitReason(ER_READ_START_FAILURE, "Could not open file %s: %s", inputPath.c_str(), strerror(errno));
       return false;
     }
     return true;
   }
 
   bool InputSubRip::checkArguments(){
-    if (config->getString("input") == "-"){
-      Util::logExitReason(ER_FORMAT_SPECIFIC, "Input from stdin not yet supported");
-      return false;
-    }else{
-      preRun();
-    }
-
+    isPiped = config->getString("input") == "-";
     if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
         Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in player mode not supported");
@@ -47,15 +48,12 @@ namespace Mist{
   }
 
   bool InputSubRip::readHeader(){
-    if (!fileSource.good()){
+    if (!source->good()) {
       Util::logExitReason(ER_READ_START_FAILURE, "Reading header for '%s' failed: Could not open input stream", config->getString("input").c_str());
       return false;
     }
     meta.reInit(isSingular() ? streamName : "");
-    size_t idx = meta.addTrack();
-    meta.setID(idx, 0);
-    meta.setType(idx, "meta");
-    meta.setCodec(idx, "subtitle");
+    parseStreamHeader();
 
     getNext();
     while (thisPacket){
@@ -65,8 +63,15 @@ namespace Mist{
     return true;
   }
 
+  void InputSubRip::parseStreamHeader() {
+    size_t idx = meta.addTrack();
+    meta.setID(idx, 0);
+    meta.setType(idx, "meta");
+    meta.setCodec(idx, "subtitle");
+  }
+
   void InputSubRip::getNext(size_t idx){
-    size_t beforePos = fileSource.tellg();
+    size_t beforePos = isPiped ? 0 : (size_t)fileSource.tellg();
     thisPacket.null();
     std::string line;
 
@@ -76,10 +81,10 @@ namespace Mist{
     int lineNr = 0;
     std::string data;
 
-    while (std::getline(fileSource, line)){// && !line.empty()){
+    while (std::getline(*source, line)) { // && !line.empty()){
       if (line.size() >= 7 && line.substr(0, 7) == "WEBVTT"){
         vtt = true;
-        std::getline(fileSource, line);
+        std::getline(*source, line);
         lineNr++;
       }
       lineNr++;

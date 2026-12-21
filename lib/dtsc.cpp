@@ -1010,6 +1010,7 @@ namespace DTSC{
   void Meta::reInit(const std::string &_streamName, bool master, bool autoBackOff){
     clear();
     if (_streamName == ""){
+      isMaster = true;
       sBufMem();
     }else{
       sBufShm(_streamName, DEFAULT_TRACK_COUNT, master, autoBackOff);
@@ -1115,9 +1116,9 @@ namespace DTSC{
 
     std::string codec = trak.getMember("codec").asString();
 
-    if (codec == "UYVY" || codec == "YUYV" || codec == "NV12") {
-      size_t staticSize = Util::pixfmtToSize(codec, trak.getMember("width").asInt(), trak.getMember("height").asInt());
-      tIdx = addTrack(0, 0, 0, 0, true, staticSize);
+    size_t frameSize = Util::pixfmtToSize(codec, trak.getMember("width").asInt(), trak.getMember("height").asInt());
+    if (frameSize) {
+      tIdx = addTrack(0, 0, 0, 0, true, frameSize);
       fragCount = 0;
       keyCount = 0;
       partCount = 0;
@@ -1156,7 +1157,10 @@ namespace DTSC{
     }
 
     //Do not parse any of the more complex data, if any of it is missing.
-    if (!fragLen || !keyLen || !partLen || !keySizeLen){return;}
+    if (!fragLen || !keyLen || !partLen || !keySizeLen) {
+      validateTrack(tIdx);
+      return;
+    }
 
     //Ok, we have data, let's parse it, too.
     Track &s = tracks[tIdx];
@@ -1208,6 +1212,8 @@ namespace DTSC{
     s.parts.setInts("offset", vals + (2 * partCount), partCount);
     s.parts.addRecords(partCount);
     free(vals);
+
+    validateTrack(tIdx);
   }
 
   /// Simply calls clear()
@@ -1627,80 +1633,74 @@ namespace DTSC{
     std::set<size_t> editedTracks;
     std::set<size_t> newTracks = M.getValidTracks();
     // Detect new tracks
-    for (std::set<size_t>::iterator it = newTracks.begin(); it != newTracks.end(); it++){
-      if (trackIDToIndex(M.getID(*it), getpid()) == INVALID_TRACK_ID){editedTracks.insert(*it);}
+    for (size_t it : newTracks) {
+      if (trackIDToIndex(M.getID(it), getpid()) == INVALID_TRACK_ID) { editedTracks.insert(it); }
     }
-    for (std::set<size_t>::iterator it = editedTracks.begin(); it != editedTracks.end(); it++){
+    for (size_t it : editedTracks) {
       size_t fragCount = DEFAULT_FRAGMENT_COUNT;
       size_t keyCount = DEFAULT_KEY_COUNT;
       size_t partCount = DEFAULT_PART_COUNT;
       size_t pageCount = DEFAULT_PAGE_COUNT;
-      if (copyData){
-        fragCount = M.tracks.at(*it).fragments.getRCount();
-        keyCount = M.tracks.at(*it).keys.getRCount();
-        partCount = M.tracks.at(*it).parts.getRCount();
-        pageCount = M.tracks.at(*it).pages.getRCount();
+      std::string codec = M.getCodec(it);
+
+      // Raw tracks embed their frames so we cannot copy data
+      size_t frameSize = Util::pixfmtToSize(codec, M.getWidth(it), M.getHeight(it));
+      if (copyData && !frameSize) {
+        fragCount = M.tracks.at(it).fragments.getRCount();
+        keyCount = M.tracks.at(it).keys.getRCount();
+        partCount = M.tracks.at(it).parts.getRCount();
+        pageCount = M.tracks.at(it).pages.getRCount();
       }
 
       size_t newIdx = INVALID_TRACK_ID;
-      std::string codec = M.getCodec(*it);
-      if (codec == "UYVY" || codec == "YUYV" || codec == "NV12") {
-        size_t staticSize = Util::pixfmtToSize(codec, M.getWidth(*it), M.getHeight(*it));
-        newIdx = addTrack(0, 0, 0, 0, true, staticSize);
-        fragCount = 0;
-        keyCount = 0;
-        partCount = 0;
-        copyData = false;
+      if (frameSize) {
+        newIdx = addTrack(0, 0, 0, 0, true, frameSize);
       } else {
         newIdx = addTrack(fragCount, keyCount, partCount, pageCount);
       }
       if (newIdx == INVALID_TRACK_ID) { return; }
-      setInit(newIdx, M.getInit(*it));
-      setID(newIdx, M.getID(*it));
-      setChannels(newIdx, M.getChannels(*it));
-      setRate(newIdx, M.getRate(*it));
-      setWidth(newIdx, M.getWidth(*it));
-      setHeight(newIdx, M.getHeight(*it));
-      setSize(newIdx, M.getSize(*it));
-      setType(newIdx, M.getType(*it));
-      setCodec(newIdx, M.getCodec(*it));
-      setLang(newIdx, M.getLang(*it));
-      if (copyData){
-        setFirstms(newIdx, M.getFirstms(*it));
-        setLastms(newIdx, M.getLastms(*it));
-      }else{
+      setInit(newIdx, M.getInit(it));
+      setID(newIdx, M.getID(it));
+      setChannels(newIdx, M.getChannels(it));
+      setRate(newIdx, M.getRate(it));
+      setWidth(newIdx, M.getWidth(it));
+      setHeight(newIdx, M.getHeight(it));
+      setSize(newIdx, M.getSize(it));
+      setType(newIdx, M.getType(it));
+      setCodec(newIdx, M.getCodec(it));
+      setLang(newIdx, M.getLang(it));
+      if (copyData && !frameSize) {
+        setFirstms(newIdx, M.getFirstms(it));
+        setLastms(newIdx, M.getLastms(it));
+      } else {
         setFirstms(newIdx, 0);
         setLastms(newIdx, 0);
       }
-      setBps(newIdx, M.getBps(*it));
-      setMaxBps(newIdx, M.getMaxBps(*it));
-      setFpks(newIdx, M.getFpks(*it));
-      setEfpks(newIdx, M.getEfpks(*it));
-      setMissedFragments(newIdx, M.getMissedFragments(*it));
-      setMinKeepAway(newIdx, M.getMinKeepAway(*it));
-      if (M.getSourceTrack(*it) != INVALID_TRACK_ID) {
-        setSourceTrack(newIdx, trackIDToIndex(M.getID(M.getSourceTrack(*it)), getpid()));
+      setBps(newIdx, M.getBps(it));
+      setMaxBps(newIdx, M.getMaxBps(it));
+      setFpks(newIdx, M.getFpks(it));
+      setEfpks(newIdx, M.getEfpks(it));
+      setMissedFragments(newIdx, M.getMissedFragments(it));
+      setMinKeepAway(newIdx, M.getMinKeepAway(it));
+      if (M.getSourceTrack(it) != INVALID_TRACK_ID) {
+        setSourceTrack(newIdx, trackIDToIndex(M.getID(M.getSourceTrack(it)), getpid()));
       } else {
         setSourceTrack(newIdx, INVALID_TRACK_ID);
       }
-      setEncryption(newIdx, M.getEncryption(*it));
-      setPlayReady(newIdx, M.getPlayReady(*it));
-      setWidevine(newIdx, M.getWidevine(*it));
-      setIvec(newIdx, M.getIvec(*it));
-      if (copyData){tracks[newIdx].track.flowFrom(M.tracks.at(*it).track);}
+      setEncryption(newIdx, M.getEncryption(it));
+      setPlayReady(newIdx, M.getPlayReady(it));
+      setWidevine(newIdx, M.getWidevine(it));
+      setIvec(newIdx, M.getIvec(it));
+      if (copyData && !frameSize) { tracks[newIdx].track.flowFrom(M.tracks.at(it).track); }
     }
 
     if (deleteTracks){
       editedTracks.clear();
       std::set<size_t> validTracks = getValidTracks();
-      for (std::set<size_t>::iterator it = validTracks.begin(); it != validTracks.end(); it++){
-        if (M.trackIDToIndex(getID(*it), getpid()) == INVALID_TRACK_ID){
-          editedTracks.insert(*it);
-        }
+      for (size_t it : validTracks) {
+        if (M.trackIDToIndex(getID(it), getpid()) == INVALID_TRACK_ID) { editedTracks.insert(it); }
       }
-      for (std::set<size_t>::iterator it = editedTracks.begin(); it != editedTracks.end(); it++){
-        removeTrack(*it);
-      }
+      for (size_t it : editedTracks) { removeTrack(it); }
     }
   }
 
@@ -2274,7 +2274,7 @@ namespace DTSC{
   void Meta::initializeTrack(Track &t, size_t fragCount, size_t keyCount, size_t partCount, size_t pageCount, size_t frameSize){
     t.track.addField("id", RAX_32UINT);
     t.track.addField("type", RAX_STRING, 8);
-    t.track.addField("codec", RAX_STRING, 8);
+    t.track.addField("codec", RAX_STRING, 13);
     t.track.addField("firstms", RAX_64UINT);
     t.track.addField("lastms", RAX_64UINT);
     t.track.addField("nowms", RAX_64UINT);

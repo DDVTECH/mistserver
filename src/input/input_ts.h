@@ -33,9 +33,12 @@ namespace Mist{
     bool readHeader();
     virtual bool needHeader();
     virtual void postHeader();
+    virtual void parseStreamHeader();
     virtual void getNext(size_t idx = INVALID_TRACK_ID);
     void seek(uint64_t seekTime, size_t idx = INVALID_TRACK_ID);
     void readPMT();
+    void readSomeData();
+    bool sourceEOF();
     bool openStreamSource();
     void streamMainLoop();
     void finish();
@@ -49,6 +52,7 @@ namespace Mist{
     bool isFinished;
 
     bool udpMode;
+    bool converting;
     bool rawMode;
     size_t rawIdx;
     uint64_t lastRawPacket;

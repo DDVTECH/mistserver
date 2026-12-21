@@ -25,6 +25,8 @@ namespace Mist{
     virtual bool needHeader(){return false;}
 
     bool openStreamSource();
+    void parseStreamHeader();
+    bool dataTimedOut();
     TS::Stream tsStream; ///< Used for parsing the incoming ts stream
     TS::Packet tsBuf;
     int64_t timeStampOffset;
@@ -39,6 +41,7 @@ namespace Mist{
     size_t rawIdx;
     uint64_t lastRawPacket;
     bool hasRaw;
+    bool finished;
   };
 }// namespace Mist
 

@@ -458,10 +458,15 @@ JSON::Value Util::getStreamConfig(const std::string &streamname){
 
 JSON::Value Util::getGlobalConfig(const std::string &optionName){
   bool standalone = getenv("STANDALONE");
-  IPC::sharedPage globCfg(SHM_GLOBAL_CONF, 0, false, !standalone);
+  static bool pageMissing = false;
+  IPC::sharedPage globCfg(SHM_GLOBAL_CONF, 0, false, !standalone && !pageMissing);
   if (!globCfg.mapped){
-    DEBUG_MSG(standalone ? DLVL_MEDIUM : DLVL_FAIL,
-              "Could not open global configuration options to read setting for '%s'", optionName.c_str());
+    if (!pageMissing && !standalone) {
+      FAIL_MSG("Could not open global configuration options (is MistController running?); using defaults");
+    } else {
+      MEDIUM_MSG("Could not open global configuration options to read setting for '%s'", optionName.c_str());
+    }
+    pageMissing = true;
     return JSON::Value();
   }
   Util::RelAccX cfgData(globCfg.mapped);
@@ -765,10 +770,6 @@ bool Util::startInput(std::string streamname, std::string filename, bool forkFir
 }
 
 JSON::Value Util::getInputBySource(const std::string &filename, bool isProvider){
-  std::string tmpFn = filename;
-  if (tmpFn.find('?') != std::string::npos){tmpFn.erase(tmpFn.find('?'), std::string::npos);}
-  JSON::Value ret;
-
   // Attempt to load up configuration and find this stream
   Util::DTSCShmReader rCapa(SHM_CAPA);
   DTSC::Scan inputs = rCapa.getMember("inputs");
@@ -777,6 +778,14 @@ JSON::Value Util::getInputBySource(const std::string &filename, bool isProvider)
     FAIL_MSG("Capabilities not available, aborting! Is MistController running?");
     return JSON::Value();
   }
+  return getInputBySource(filename, inputs, isProvider);
+}
+
+/// Returns the capabilities of the best matching input for the given source out of the given inputs
+JSON::Value Util::getInputBySource(const std::string & filename, const DTSC::Scan & inputs, bool isProvider) {
+  std::string tmpFn = filename;
+  if (tmpFn.find('?') != std::string::npos) { tmpFn.erase(tmpFn.find('?'), std::string::npos); }
+  JSON::Value ret;
 
   // check in curConf for <naam>-priority/source_match
   bool selected = false;
@@ -902,7 +911,8 @@ void Util::optionsToArguments(const JSON::Value conf, const JSON::Value & capa, 
 void Util::sendUDPApi(const JSON::Value & cmd) {
   HTTP::URL UDPAddr(getGlobalConfig("udpApi").asStringRef());
   if (UDPAddr.protocol != "udp"){
-    FAIL_MSG("Local UDP API address not defined; can't send command to MistController!");
+    // Stand-alone (no controller) use is expected to have no UDP API
+    DEBUG_MSG(getenv("STANDALONE") ? DLVL_MEDIUM : DLVL_FAIL, "Local UDP API address not defined; can't send command to MistController!");
     return;
   }
   Socket::UDPConnection uSock(UDPAddr);
@@ -1775,12 +1785,8 @@ std::set<size_t> Util::wouldSelect(const DTSC::Meta &M, const std::map<std::stri
 
   HIGH_MSG("Trying to fill: %s", capa["codecs"][bestSoFar].toString().c_str());
   if (Util::printDebugLevel >= DLVL_MEDIUM) {
-    // print the selected tracks
     std::stringstream selected;
-    for (std::set<size_t>::iterator it = validTracks.begin(); it != validTracks.end(); it++) {
-      if (it != validTracks.begin()) { selected << ", "; }
-      selected << *it << "(" << M.getCodec(*it) << ")";
-    }
+    for (size_t t : validTracks) { selected << (selected.tellp() ? ", " : "") << t << "(" << M.getCodec(t) << ")"; }
     MEDIUM_MSG("Valid tracks: %s (%zu)", selected.str().c_str(), result.size());
   }
 

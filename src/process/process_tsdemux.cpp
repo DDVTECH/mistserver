@@ -12,6 +12,7 @@
 #include <mist/ts_stream.h>
 #include <mist/util.h>
 
+#include <atomic>
 #include <mutex>
 #include <thread>
 
@@ -27,6 +28,7 @@ namespace Mist {
   bool sendFirst = false;
   int64_t bootMsOffset = 0;
   bool hasPacket = false;
+  std::atomic<bool> sourceDone(false);
 
   JSON::Value opt; /// Options
   std::mutex streamMutex;
@@ -41,6 +43,7 @@ namespace Mist {
         streamName = opt["sink"].asString();
         if (!streamName.size()) { streamName = opt["source"].asString(); }
         Util::streamVariables(streamName, opt["source"].asString());
+        if (streamName == "-") { streamName.clear(); }
         {
           std::lock_guard<std::mutex> guard(statsMutex);
           pStat["proc_status_update"]["sink"] = streamName;
@@ -63,7 +66,7 @@ namespace Mist {
           }
         }
 
-        while (!hasPacket && config->is_active) { Util::sleep(5); }
+        while (!hasPacket && config->is_active && !sourceDone) { Util::sleep(5); }
         if (!config->is_active || !hasPacket) { return; }
 
         {
@@ -195,7 +198,18 @@ namespace Mist {
       bool needHeader() { return false; }
       bool readHeader() { return true; }
       bool openStreamSource() { return true; }
-      void parseStreamHeader() {}
+      /// Converting to stdout writes the header first, so wait until all tracks are known
+      void parseStreamHeader() {
+        while (config->is_active && !sourceDone) {
+          {
+            std::lock_guard<std::mutex> guard(streamMutex);
+            if (tsStream.hasPacketOnEachTrack()) { break; }
+          }
+          Util::sleep(5);
+        }
+        std::lock_guard<std::mutex> guard(streamMutex);
+        tsStream.initializeMetadata(meta);
+      }
       bool needsLock() { return false; }
       bool isSingular() { return false; }
       virtual bool publishesTracks() { return false; }
@@ -446,8 +460,12 @@ int main(int argc, char *argv[]) {
   co.is_active = true;
   conf.is_active = true;
 
+  // Determine piped mode for the source and the sink
+  bool pipedSource = Mist::opt["source"].asStringRef() == "-";
+  bool pipedSink = Mist::opt["sink"].asStringRef() == "-" || (pipedSource && !Mist::opt["sink"].asStringRef().size());
+
   // stream which connects to input
-  std::thread source([&conf, &co]() {
+  std::thread source([&conf, &co, pipedSource, pipedSink]() {
     Util::nameThread("source");
     Util::setStreamName(Mist::opt["source"].asStringRef() + "→" + Mist::opt["sink"].asStringRef());
     JSON::Value capa;
@@ -459,13 +477,24 @@ int main(int argc, char *argv[]) {
     opt["arg_num"] = 1;
     conf.addOption("target", opt);
     conf.getOption("target", true).append("-");
-    Socket::Connection S(1, 0);
+
+    if (pipedSource) { conf.getOption("streamname", true).append(""); }
+    Socket::Connection S;
+    if (!pipedSource && !pipedSink) { S.open(1, 0); }
+
     Mist::ProcessSource out(S, conf, capa);
     Util::setStreamName(Mist::opt["source"].asStringRef() + "→" + Mist::opt["sink"].asStringRef());
     MEDIUM_MSG("Running source thread...");
     out.run();
     INFO_MSG("Stop source thread...");
-    co.is_active = false;
+    {
+      // Whatever the TS parser still holds is complete now
+      std::lock_guard<std::mutex> guard(Mist::streamMutex);
+      Mist::tsStream.finish();
+      Mist::hasPacket = Mist::tsStream.hasPacket();
+    }
+    Mist::sourceDone = true;
+    if (!pipedSink) { co.is_active = false; }
   });
 
   // needs to pass through encoder to outputEBML

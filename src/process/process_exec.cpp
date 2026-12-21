@@ -208,6 +208,8 @@ namespace Mist{
     {
       std::unique_lock<std::mutex> lk(xMutex);
       xCV.wait(lk, []() { return conf.is_active && co.is_active; });
+      if (opt["source"].asStringRef() == "-") { pipein = STDIN_FILENO; }
+      if (streamName == "-") { pipeout = STDOUT_FILENO; }
       execd_proc = Util::Procs::StartPiped(args, &pipein, &pipeout, &ffer);
       if (!execd_proc) { return; }
     }
@@ -255,7 +257,10 @@ void sinkThread(){
   xCV.notify_all();
   {
     std::unique_lock<std::mutex> lk(xMutex);
-    xCV.wait(lk, []() { return pipeout != -1 || !co.is_active; });
+    std::string streamName = Mist::opt["sink"].asString();
+    if (!streamName.size()) { streamName = Mist::opt["source"].asString(); }
+    xCV.wait(lk, [&]() { return !co.is_active || streamName == "-" || pipeout != -1; });
+    if (streamName == "-") { return; }
   }
 
   MEDIUM_MSG("Running sink thread...");
@@ -284,8 +289,9 @@ void sourceThread(){
   xCV.notify_all();
   {
     std::unique_lock<std::mutex> lk(xMutex);
-    xCV.wait(lk, []() { return pipein != -1 || !conf.is_active; });
+    xCV.wait(lk, []() { return !conf.is_active || (Mist::opt["source"].asStringRef() != "-" && pipein != -1); });
   }
+  if (Mist::opt["source"].asStringRef() == "-") { return; }
 
   Socket::Connection c(pipein, 0);
   Mist::ProcessSource out(c, conf, capa);

@@ -195,7 +195,7 @@ namespace Comms{
     virtual void nullFields();
     virtual void fieldAccess();
 
-    operator bool() const{return dataPage.mapped;}
+    operator bool() const { return streamName.empty() || dataPage.mapped; }
 
     uint32_t getTrack() const;
     uint32_t getTrack(size_t idx) const;

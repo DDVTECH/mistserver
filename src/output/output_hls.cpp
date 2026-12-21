@@ -191,7 +191,7 @@ namespace Mist{
 
   OutHLS::OutHLS(Socket::Connection & conn, Util::Config & _cfg, JSON::Value & _capa) : TSOutput(conn, _cfg, _capa) {
     uaDelay = 0;
-    realTime = 0;
+    if (!targetParams.count("realtime")) { realTime = 0; }
     until = 0xFFFFFFFFFFFFFFFFull;
     useCache = !config->getBool("nocache");
     // If this connection is a socket and not already connected to stdio, connect it to stdio.

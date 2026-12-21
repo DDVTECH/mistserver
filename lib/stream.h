@@ -28,6 +28,7 @@ namespace Util{
   JSON::Value getStreamConfig(const std::string &streamname);
   JSON::Value getGlobalConfig(const std::string &optionName);
   JSON::Value getInputBySource(const std::string &filename, bool isProvider = false);
+  JSON::Value getInputBySource(const std::string & filename, const DTSC::Scan & inputs, bool isProvider = false);
   void optionsToArguments(const JSON::Value conf, const JSON::Value & capa, std::deque<std::string> & args,
                           const std::map<std::string, std::string> & overrides = {});
   void sendUDPApi(const JSON::Value & cmd);

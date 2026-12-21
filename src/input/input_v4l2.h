@@ -20,6 +20,8 @@ namespace Mist{
     bool openStreamSource();
     void closeStreamSource();
     void streamMainLoop();
+    void getNext(size_t idx = INVALID_TRACK_ID);
+    bool captureFrame();
 
     std::string intToString(int n);
     int strToInt(std::string str);
@@ -31,6 +33,7 @@ namespace Mist{
     uint64_t fpsNumerator;
     uint pixelFmt;
     uint64_t startTime;
+    uint64_t captureStart;
     size_t tNumber;
     int fd;
     v4l2_buffer bufferinfo;

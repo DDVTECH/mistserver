@@ -46,6 +46,7 @@ namespace Mist{
     srtConn = 0;
     lastRawPacket = 0;
     bootMSOffsetCalculated = false;
+    finished = false;
     assembler.setLive();
     capa["name"] = "TSSRT";
     capa["desc"] = "This input allows for processing MPEG2-TS-based SRT streams using libsrt " SRT_VERSION_STRING ".";
@@ -277,6 +278,12 @@ namespace Mist{
         Util::sleep(10);
       }
     }
+    // The connection closed: whatever the TS parser still holds is complete now
+    if (!hasPacket && !finished && (!srtConn || !*srtConn)) {
+      tsStream.finish();
+      finished = true;
+      hasPacket = tsStream.hasPacket();
+    }
     if (hasPacket){tsStream.getEarliestPacket(thisPacket);}
 
     if (!thisPacket){
@@ -294,7 +301,8 @@ namespace Mist{
     if (thisIdx == INVALID_TRACK_ID){getNext(idx);}
 
     uint64_t pktTimeWithOffset = thisPacket.getTime() + timeStampOffset;
-    if (lastTimeStamp || timeStampOffset){
+    // Conversion keeps the source timestamps, as the push does not have to be realtime
+    if (streamName.size() && (lastTimeStamp || timeStampOffset)) {
       uint64_t targetTime = Util::bootMS() - M.getBootMsOffset();
       if (targetTime + 5000 < pktTimeWithOffset || targetTime > pktTimeWithOffset + 5000){
         INFO_MSG("Timestamp jump " PRETTY_PRINT_MSTIME " -> " PRETTY_PRINT_MSTIME ", compensating.",
@@ -312,7 +320,32 @@ namespace Mist{
     thisTime = pktTimeWithOffset;
   }
 
-  bool InputTSSRT::openStreamSource(){return true;}
+  bool InputTSSRT::openStreamSource() {
+    // Conversion mode has no thread per connection: convert the first push that comes in
+    while (!streamName.size() && (!srtConn || !*srtConn) && config->is_active && sSock.connected()) {
+      if (!srtConn) { srtConn = new Socket::SRTConnection(); }
+      *srtConn = sSock.accept();
+    }
+    return true;
+  }
+
+  /// Conversion mode: reads until all tracks are known, as the output header is written first
+  void InputTSSRT::parseStreamHeader() {
+    if (streamName.size() || rawMode) { return; }
+    while (!tsStream.hasPacketOnEachTrack() && srtConn && *srtConn && config->is_active) {
+      size_t recvSize = srtConn->RecvNow();
+      if (recvSize) {
+        assembler.assemble(tsStream, srtConn->recvbuf, recvSize, true);
+      } else if (*srtConn) {
+        Util::sleep(10);
+      }
+    }
+    if (!srtConn || !*srtConn) {
+      tsStream.finish();
+      finished = true;
+    }
+    tsStream.initializeMetadata(meta);
+  }
 
   void InputTSSRT::streamMainLoop(){
     // If we do not have a srtConn here, we are the main thread and should start accepting pushes.

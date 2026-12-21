@@ -62,6 +62,22 @@ int main(int argc, char *argv[]){
     return tmp.run();
   }
 
+  // Listening outputs with "-" as target serve a single connection in-process, from DTSC piped in
+  // over stdin. Connection handlers are forked with the socket as stdin, so this cannot use those.
+  if (conf.hasOption("target") && conf.getString("target") == "-") {
+    Socket::Server srv(conf.getInteger("port"), conf.getString("interface"), false);
+    if (!srv.connected()) {
+      Util::logExitReason(ER_READ_START_FAILURE, "failed to open listening socket");
+      return 1;
+    }
+    Socket::Connection S;
+    while (conf.is_active && srv.connected() && !S) { S = srv.accept(); }
+    srv.close();
+    if (!S) { return 0; }
+    mistOut tmp(S, conf, capa);
+    return tmp.run();
+  }
+
   {
     struct sigaction new_action;
     new_action.sa_sigaction = handleUSR1;

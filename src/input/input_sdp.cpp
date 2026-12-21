@@ -83,7 +83,7 @@ namespace Mist{
   /// Checks whether the input string ends with .sdp
   bool InputSDP::checkArguments(){
     const std::string &inpt = config->getString("input");
-    if (inpt.substr(inpt.length() - 4) != ".sdp"){
+    if (inpt != "-" && inpt.substr(inpt.length() - 4) != ".sdp") {
       Util::logExitReason(ER_FORMAT_SPECIFIC, "Expected a SDP file but received: '%s'", inpt.c_str());
       return false;
     }
@@ -123,6 +123,15 @@ namespace Mist{
     if (reader){
       reader.close();
     }
+
+    // Convert mode writes the header before reading packets: buffer until all track info is known
+    if (!streamName.size()) {
+      lastReceive = Util::bootMS();
+      const uint64_t deadline = lastReceive + config->getInteger("inputtimeout") * 1000;
+      while (config->is_active && !hasBork && sdpState.needsPacketInfo() && Util::bootMS() < deadline) {
+        parsePacket();
+      }
+    }
   }
 
   void InputSDP::closeStreamSource(){
@@ -155,6 +164,7 @@ namespace Mist{
   bool InputSDP::updateSDP(){
     // Reset error flag
     hasBork = false;
+    if (config->getString("input") == "-") { return true; }
     // Reopen the file if necessary
     if (!reader){
       const std::string &inpt = config->getString("input");
@@ -257,6 +267,7 @@ namespace Mist{
       while (s.Receive()){
         count = 0;
         receivedPacket = true;
+        lastReceive = Util::bootMS();
         bytesRead += (s.data.size());
         RTP::Packet pack(s.data, s.data.size());
 
@@ -299,6 +310,55 @@ namespace Mist{
     return true;
   }
 
+  /// Waits for each socket to have at least one packet, then releases the earliest one
+  bool InputSDP::convertReady() {
+    const uint64_t maxSkew = 5000;
+    uint64_t first = UINT64_MAX, last = 0;
+    for (const auto & it : convertQueue) {
+      if (it.second.empty()) { continue; }
+      first = std::min(first, it.second.front().getTime());
+      last = std::max(last, it.second.back().getTime());
+    }
+    if (first == UINT64_MAX) { return false; }
+    if (flushed || last - first > maxSkew) { return true; }
+    for (size_t idx : M.getValidTracks()) {
+      auto it = convertQueue.find(idx);
+      if (it == convertQueue.end() || it->second.empty()) { return false; }
+    }
+    return true;
+  }
+
+  void InputSDP::getNext(size_t idx) {
+    thisPacket.null();
+    if (!lastReceive) lastReceive = Util::bootMS();
+    uint64_t timeout = config->getInteger("inputtimeout");
+    while (!convertReady()) {
+      if (!config->is_active) return;
+      if (Util::bootMS() - lastReceive > timeout * 1000) {
+        // The stream has ended, make sure we flush the buffer
+        if (!flushed) {
+          flushed = true;
+          sdpState.flush();
+          continue;
+        }
+        Util::logExitReason(ER_CLEAN_EOF, "no RTP data received for %" PRIu64 " seconds", timeout);
+        return;
+      }
+      parsePacket();
+      // The SSRC changed: a new source is being sent, attempt to reload the SDP file
+      if (hasBork && !updateSDP()) return;
+    }
+    std::deque<DTSC::Packet> *earliest = 0;
+    for (auto & it : convertQueue) {
+      if (it.second.empty() || (earliest && it.second.front().getTime() >= earliest->front().getTime())) { continue; }
+      earliest = &it.second;
+    }
+    thisPacket = earliest->front();
+    earliest->pop_front();
+    thisTime = thisPacket.getTime();
+    thisIdx = M.trackIDToIndex(thisPacket.getTrackId(), getpid());
+  }
+
   // Buffers incoming DTSC packets (from SDP tracks -> RTP sorter)
   void InputSDP::incoming(const DTSC::Packet &pkt){
     if (!M.getBootMsOffset()){
@@ -316,6 +376,18 @@ namespace Mist{
     size_t idx = M.trackIDToIndex(pkt.getTrackId(), getpid());
 
     HIGH_MSG("Buffering new pkt for track %zu->%zu at offset %" PRId64 " and time %" PRIu64, pkt.getTrackId(), idx, packetOffset, pkt.getTime());
+
+    // Convert mode buffers a packet for getNext() rather than using bufferLivePacket()
+    if (!streamName.size()) {
+      if (idx == INVALID_TRACK_ID) return;
+      uint64_t time = pkt.getTime() + packetOffset;
+      if (!convertStart) convertStart = time;
+      time = time > convertStart ? time - convertStart : 0;
+      std::deque<DTSC::Packet> & Q = convertQueue[idx];
+      Q.push_back(DTSC::Packet());
+      Q.back().genericFill(time, pkt.getInt("offset"), pkt.getTrackId(), pktData, pktDataLen, 0, pkt.getFlag("keyframe"));
+      return;
+    }
 
     if (idx == INVALID_TRACK_ID){
       INFO_MSG("Invalid index for track number %zu", pkt.getTrackId());

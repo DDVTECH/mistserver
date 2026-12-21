@@ -41,14 +41,13 @@ namespace Mist {
     virtual int run();
     virtual void onCrash(){}
     virtual int boot(int argc, char *argv[]);
-    virtual ~Input(){};
 
     bool keepAlive();
     void reloadClientMeta();
     bool hasMeta() const;
     bool trackLoaded(size_t idx) const;
     static Util::Config *config;
-    virtual bool needsLock(){return !config->getBool("realtime");}
+    virtual bool needsLock() { return config->getString("input") != "-" && !config->getBool("realtime"); }
     virtual bool publishesTracks(){return true;}
 
   protected:
@@ -62,7 +61,7 @@ namespace Mist {
 
     virtual bool checkArguments() = 0;
     virtual bool readHeader();
-    virtual bool needHeader(){return !readExistingHeader();}
+    virtual bool needHeader() { return config->getString("input") != "-" && !readExistingHeader(); }
     virtual void postHeader(){};
     virtual bool preRun(){return true;}
     virtual bool isThread(){return false;}
@@ -73,12 +72,14 @@ namespace Mist {
     virtual void seek(uint64_t seekTime, size_t idx = INVALID_TRACK_ID){}
     virtual void finish();
     virtual bool keepRunning(bool updateActCtr = true);
-    virtual bool openStreamSource(){return readHeader();}
+    virtual bool openStreamSource() { return config->getString("input") == "-" || readHeader(); }
     virtual void closeStreamSource(){}
     virtual void parseStreamHeader(){}
     virtual bool checkHeaderTimes(const HTTP::URL & streamFile, uint64_t streamTime = 0);
     virtual void removeUnused();
     virtual void convert();
+    virtual bool tracksInterleaved() const { return true; }
+    virtual void convertPerTrack(Socket::Connection & outData, const std::set<size_t> & tracks, const DTSC::Meta & outMeta);
     virtual void serve();
     virtual void inputServeStats();
     virtual void stream();
@@ -94,6 +95,7 @@ namespace Mist {
     virtual void userOnActive(size_t id);
     virtual void userOnDisconnect(size_t id);
     virtual void userLeadOut();
+
     virtual void connStats(Comms::Connections & statComm);
     virtual void parseHeader();
     virtual JSON::Value enumerateSources(const std::string &){ return JSON::Value(); };
@@ -125,6 +127,7 @@ namespace Mist {
     std::map<size_t, std::map<uint32_t, uint64_t> > pageCounter;
 
     bool hasSrt;
+    bool headerStale{false};
     std::ifstream srtSource;
     unsigned int srtTrack;
 

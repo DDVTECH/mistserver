@@ -94,8 +94,13 @@ namespace Mist{
     void reinitPlaylist(std::string &playlistBuffer, uint64_t &maxAge, uint64_t &maxEntries,
                         uint64_t &segmentCount, uint64_t &segmentsRemoved, uint64_t &curTime,
                         std::string targetDuration, HTTP::URL &playlistLocation);
+    bool lookAheadSatisfied(uint64_t fromTime) const;
 
     Util::packetSorter buffer; ///< A sorted list of next-to-be-loaded packets.
+    std::deque<DTSC::Packet> inputBuffer; ///< Packet buffer for convert mode with lookahead
+    std::deque<DTSC::Packet> reusableBuffer; ///< Previously used packet buffer for convert mode with lookahead, can be reused for inputBuffer.
+    std::map<size_t, uint64_t> inputTrackTime; ///< Latest received time per track, for convert mode lookahead
+    Util::ResizeablePointer dtscBuffer; ///< Data buffer for convert mode
     bool sought;          ///< If a seek has been done, this is set to true. Used for seeking on
                           ///< prepareNext().
     std::string prevHost; ///< Old value for getConnectedBinHost, for caching
@@ -149,8 +154,7 @@ namespace Mist{
 
     // Read/write status variables
     Socket::Connection &myConn; ///< Connection to the client.
-    Socket::Connection input;
-    std::deque<DTSC::Packet> inputBuffer;
+    Socket::Connection dtscReader; ///< Reader for DTSC in convert mode.
 
     bool wantRequest; ///< If true, waits for a request.
     bool parseData; ///< If true, triggers initalization if not already done, sending of header, sending of packets.

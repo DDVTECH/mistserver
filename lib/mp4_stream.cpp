@@ -261,7 +261,7 @@ namespace MP4{
       trackType = "meta";
       isCompatible = true;
     }
-    INFO_MSG("Track %zu: %s", trackId, codec.c_str());
+    INFO_MSG("%s track with MP4 index: %zu", codec.c_str(), trackId);
     if (!isCompatible) { INFO_MSG("Incompatible type: %s", sType.c_str()); }
   }
 

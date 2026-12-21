@@ -32,6 +32,7 @@ namespace Mist{
     std::set<std::string> nodup;
     bool first;
     bool noReceive;
+    bool recursive{false};
   };
 }// namespace Mist
 

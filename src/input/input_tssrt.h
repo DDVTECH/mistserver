@@ -31,6 +31,7 @@ namespace Mist{
     virtual bool publishesTracks() override { return false; }
 
     bool openStreamSource() override;
+    void parseStreamHeader() override;
     void streamMainLoop() override;
     TS::Stream tsStream; ///< Used for parsing the incoming ts stream
     TS::Packet tsBuf;
@@ -47,6 +48,7 @@ namespace Mist{
     size_t rawIdx;
     uint64_t lastRawPacket;
     bool bootMSOffsetCalculated;
+    bool finished;
   };
 }// namespace Mist
 

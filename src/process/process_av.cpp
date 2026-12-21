@@ -1,13 +1,12 @@
 #include "process_av.h"
 
-#include "../input/input.h"
 #include "../output/output.h"
 #include "process.hpp"
 
 #include <mist/h264.h>
 #include <mist/mp4_generic.h>
 #include <mist/nal.h>
-#include <mist/procs.h>
+#include <mist/stream.h>
 #include <mist/util.h>
 
 #include <condition_variable>
@@ -89,19 +88,61 @@ char *inputFrameCount = 0;                        ///< Stats: frames/samples ing
 char *outputFrameCount = 0;                       ///< Stats: frames/samples outputted
 Util::ResizeablePointer ptr;                      ///< Buffer for raw pixels / audio samples
 
+std::string sourceStream;
+std::string sinkStream;
+bool stdinSource = false;
+bool stdoutSink = false;
+bool outputReady = false;
+
 namespace Mist{
+  bool getFirst{false};
+  bool sendFirst{false};
+
+  uint64_t packetTimeDiff{0};
+  uint64_t sendPacketTime{0};
+  JSON::Value opt;
 
   class ProcessSink : public Input{
   private:
     size_t trkIdx;
     Util::ResizeablePointer ppsInfo;
     Util::ResizeablePointer spsInfo;
+    Socket::Connection dtscOut;
+    bool dtscHeaderSent;
+
+    void sendDTSCHeader() {
+      if (!stdoutSink || dtscHeaderSent || trkIdx == INVALID_TRACK_ID) { return; }
+      std::set<size_t> tracks;
+      tracks.insert(trkIdx);
+      meta.setLive(true);
+      meta.setVod(false);
+      meta.setBootMsOffset(bootMsOffset);
+      meta.send(dtscOut, true, tracks, true);
+      dtscHeaderSent = true;
+      INFO_MSG("Writing DTSC directly to stdout");
+    }
+
+    void sendDTSCPacket(const DTSC::Packet & pack) {
+      sendDTSCHeader();
+      if (!dtscHeaderSent) { return; }
+      dtscOut.SendNow(pack.getData(), pack.getData().size());
+    }
+
+    void sendDTSCPacket(const char *data, size_t dataLen, bool keyframe) {
+      sendDTSCHeader();
+      if (!dtscHeaderSent) { return; }
+      DTSC::Packet pack;
+      pack.genericFill(thisTime, 0, 1, data, dataLen, 0, keyframe);
+      dtscOut.SendNow(pack.getData(), pack.getData().size());
+    }
 
   public:
     ProcessSink(Util::Config *cfg) : Input(cfg){
       trkIdx = INVALID_TRACK_ID;
+      dtscHeaderSent = false;
+      if (stdoutSink) { dtscOut.open(STDOUT_FILENO, -1); }
       capa["name"] = "AV";
-      streamName = opt["sink"].asString();
+      streamName = sinkStream;
       if (!streamName.size()){streamName = opt["source"].asString();}
       Util::streamVariables(streamName, opt["source"].asString());
       {
@@ -200,10 +241,12 @@ namespace Mist{
         if (!thisPacket){return;}
         // Now that we have SPS and PPS info, init the video track
         setVideoInit();
-        if (trkIdx == INVALID_TRACK_ID){return;}
-        if (thisTime <= resumeFrom) { return; }
+        if (trkIdx == INVALID_TRACK_ID || thisTime < resumeFrom) { return; }
         thisIdx = trkIdx;
-        bufferLivePacket(thisPacket);
+        if (stdoutSink)
+          sendDTSCPacket(thisPacket);
+        else
+          bufferLivePacket(thisPacket);
       }else{
         // Read from raw buffers if we have no target codec
         if (ptr.size()){
@@ -211,9 +254,12 @@ namespace Mist{
           // Init video track
           setVideoInit();
           if (trkIdx == INVALID_TRACK_ID){return;}
-          if (thisTime <= resumeFrom) { return; }
+          if (thisTime < resumeFrom) { return; }
           thisIdx = trkIdx;
-          bufferLivePacket(thisTime, 0, thisIdx, ptr, ptr.size(), 0, true);
+          if (stdoutSink)
+            sendDTSCPacket(ptr, ptr.size(), true);
+          else
+            bufferLivePacket(thisTime, 0, thisIdx, ptr, ptr.size(), 0, true);
         }
       }
       if (autoUpdateFps) {
@@ -226,18 +272,16 @@ namespace Mist{
       // Init audio track
       setAudioInit();
       VERYHIGH_MSG("Buffering %iB audio packet @%zums", packet_out->size, thisTime);
-      // Set init data
-      if (context_out->extradata_size && !M.getInit(thisIdx).size()){
-        meta.setInit(thisIdx, (char*)context_out->extradata, context_out->extradata_size);
-      }
       // Get pointers to buffer
       const char* ptr = (char*)packet_out->data;
       uint64_t ptrSize = packet_out->size;
       // Buffer packet
-      if (trkIdx == INVALID_TRACK_ID){return;}
-      if (thisTime <= resumeFrom) { return; }
+      if (trkIdx == INVALID_TRACK_ID || thisTime < resumeFrom) { return; }
       thisIdx = trkIdx;
-      bufferLivePacket(thisTime, 0, thisIdx, ptr, ptrSize, 0, true);
+      if (stdoutSink)
+        sendDTSCPacket(ptr, ptrSize, true);
+      else
+        bufferLivePacket(thisTime, 0, thisIdx, ptr, ptrSize, 0, true);
     }
 
     void streamMainLoop(){
@@ -273,6 +317,8 @@ namespace Mist{
         }
         avCV.notify_all();
         evLp.await(0);
+
+        if (stdoutSink) { continue; }
 
         if (!userSelect.count(thisIdx)) { userSelect[thisIdx].reload(streamName, thisIdx, sinkCommState); }
         if (userSelect[thisIdx].getStatus() & COMM_STATUS_REQDISCONNECT){
@@ -364,20 +410,26 @@ namespace Mist{
       }
 
       // Add a single track and init some metadata
-      meta.reInit(streamName, false);
+      if (stdoutSink)
+        meta.reInit("");
+      else
+        meta.reInit(streamName, false);
+
       trkIdx = meta.addOrResumeTrack(trkDta);
       if (trkIdx == INVALID_TRACK_ID) {
         FAIL_MSG("Could not add track to metadata");
         return;
       }
-      {
+      if (!stdoutSink) {
         std::lock_guard<std::mutex> guard(statsMutex);
         if (pStat["proc_status_update"]["sink"] == pStat["proc_status_update"]["source"]) {
           meta.setSourceTrack(trkIdx, sourceTrackIdx);
         }
+        if (!userSelect.count(trkIdx)) { userSelect[trkIdx].reload(streamName, trkIdx, sinkCommState); }
       }
-      if (!userSelect.count(trkIdx)) { userSelect[trkIdx].reload(streamName, trkIdx, sinkCommState); }
       INFO_MSG("%s track index is %zu", trkDta.codec.c_str(), trkIdx);
+      outputReady = true;
+      avCV.notify_all();
       resumeFrom = M.getLastms(trkIdx);
     }
 
@@ -391,22 +443,31 @@ namespace Mist{
       trkDta.rate = outAudioRate;
       trkDta.channels = outAudioChannels;
       trkDta.size = outAudioDepth;
+      if (context_out && context_out->extradata && context_out->extradata_size) {
+        trkDta.init.assign((char *)context_out->extradata, context_out->extradata_size);
+      }
 
       // Add a single track and init some metadata
-      meta.reInit(streamName, false);
+      if (stdoutSink)
+        meta.reInit("");
+      else
+        meta.reInit(streamName, false);
+
       trkIdx = meta.addOrResumeTrack(trkDta);
       if (trkIdx == INVALID_TRACK_ID) {
         FAIL_MSG("Could not add track to metadata");
         return;
       }
-      {
+      if (!stdoutSink) {
         std::lock_guard<std::mutex> guard(statsMutex);
         if (pStat["proc_status_update"]["sink"] == pStat["proc_status_update"]["source"]) {
           meta.setSourceTrack(trkIdx, sourceTrackIdx);
         }
+        if (!userSelect.count(trkIdx)) { userSelect[trkIdx].reload(streamName, trkIdx, sinkCommState); }
       }
-      if (!userSelect.count(trkIdx)) { userSelect[trkIdx].reload(streamName, trkIdx, sinkCommState); }
       INFO_MSG("%s track index is %zu", codecOut.c_str(), trkIdx);
+      outputReady = true;
+      avCV.notify_all();
       resumeFrom = M.getLastms(trkIdx);
     }
 
@@ -449,16 +510,12 @@ namespace Mist{
     bool isRecording(){return false;}
 
     ProcessSource(Socket::Connection & c, Util::Config & _cfg, JSON::Value & _capa) : Output(c, _cfg, _capa) {
-      meta.ignorePid(getpid());
+      if (!stdinSource) { meta.ignorePid(getpid()); }
       myConn.close();
 
-      if (isVideo) {
-        targetParams["audio"] = "none";
-        if (targetParams.count("video") && targetParams["video"].size()) { targetParams["video"] += ",|first"; }
-      } else {
-        targetParams["video"] = "none";
-        if (targetParams.count("audio") && targetParams["audio"].size()) { targetParams["audio"] += ",|first"; }
-      }
+      targetParams[isVideo ? "audio" : "video"] = "none";
+      std::string & sel = targetParams[isVideo ? "video" : "audio"];
+      sel = (sel.size() && sel != "none") ? sel + ",|first" : "first";
       targetParams["meta"] = "none";
       targetParams["subtitle"] = "none";
 
@@ -513,7 +570,45 @@ namespace Mist{
       cfg->addBasicConnectorOptions(capa);
     }
 
+    /// Flushes any remaining frames from the encoder queue
+    void flushEncoder() {
+      if (!context_out) { return; }
+      avcodec_send_frame(context_out, NULL);
+      while (true) {
+        uint64_t sleepTime = Util::getMicros();
+        std::unique_lock<std::mutex> lk(avMutex);
+        avCV.wait(lk, [this]() { return !frameReady || !config->is_active; });
+        totalSourceSleep += Util::getMicros(sleepTime);
+        if (!config->is_active) { return; }
+        int ret = avcodec_receive_packet(context_out, packet_out);
+        if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) { return; }
+        if (ret < 0) {
+          printError("Unable to flush encoder", ret);
+          return;
+        }
+        if (isVideo) {
+          int64_t calcTime = thisTime;
+          frameTimes.push_back((uint64_t)calcTime);
+        } else {
+          int64_t calcTime =
+            sendPacketTime + (packet_out->pts * 1000 * context_out->time_base.num) / context_out->time_base.den;
+          if (calcTime < 0) { calcTime = 0; }
+          frameTimes.push_back((uint64_t)calcTime);
+        }
+        ++outputFrameCount;
+        frameReady = true;
+        avCV.notify_all();
+
+        // Wait for the sink to process this frame before getting the next
+        sleepTime = Util::getMicros();
+        avCV.wait(lk, [this]() { return !frameReady || !config->is_active; });
+        totalSourceSleep += Util::getMicros(sleepTime);
+        if (!config->is_active) { return; }
+      }
+    }
+
     virtual bool onFinish(){
+      flushEncoder();
       if (opt.isMember("exit_unmask") && opt["exit_unmask"].asBool()){
         if (userSelect.size()){
           for (std::map<size_t, Comms::Users>::iterator it = userSelect.begin(); it != userSelect.end(); it++){
@@ -1729,7 +1824,10 @@ namespace Mist{
             return;
           }
 
-          frameTimes.push_back(sendPacketTime + (packet_out->pts * 1000 * context_out->time_base.num) / context_out->time_base.den);
+          int64_t calcTime =
+            sendPacketTime + (packet_out->pts * 1000 * context_out->time_base.num) / context_out->time_base.den;
+          if (calcTime < 0) { calcTime = 0; }
+          frameTimes.push_back((uint64_t)calcTime);
           outputFrameCount = (char*)packet_out->pts;
           
           frameReady = true;
@@ -1763,6 +1861,9 @@ namespace Mist{
     void sendNext(){
       // Wait for the other side to process the last frame that was ready for buffering
       if (!config->is_active){return;}
+
+      // Ignore tracks we did not select if running on standard input
+      if (stdinSource && !userSelect.count(thisIdx)) { return; }
 
       {
         std::lock_guard<std::mutex> guard(statsMutex);
@@ -1919,9 +2020,15 @@ void sinkThread(){
   Util::nameThread("sinkThread");
   Mist::ProcessSink in(&co);
   Mist::sinkClass = &in;
-  co.getOption("output", true).append("-");
   MEDIUM_MSG("Running sink thread...");
-  in.run();
+
+  if (stdoutSink) {
+    in.streamMainLoop();
+  } else {
+    co.getOption("output", true).append("-");
+    in.run();
+  }
+
   INFO_MSG("Stop sink thread...");
   conf.is_active = false;
   avCV.notify_all();
@@ -1931,7 +2038,7 @@ void sourceThread(){
   Util::nameThread("sourceThread");
   JSON::Value capa;
   Mist::ProcessSource::init(&conf, capa);
-  conf.getOption("streamname", true).append(Mist::opt["source"].c_str());
+  if (!stdinSource) { conf.getOption("streamname", true).append(sourceStream.c_str()); }
   JSON::Value opt;
   opt["arg"] = "string";
   opt["default"] = "";
@@ -2372,16 +2479,24 @@ int main(int argc, char *argv[]){
     return 1;
   }
 
+  sourceStream = Mist::opt["source"].asString();
+  sinkStream = Mist::opt["sink"].asString();
+  if (!sinkStream.size()) { sinkStream = sourceStream; }
+
+  stdinSource = sourceStream == "-";
+  stdoutSink = sinkStream == "-";
+
+  // Piped DTSC is standalone and accepts each valid track in the DTSH
+  if (stdinSource) { DTSC::trackValidMask = TRACK_VALID_ALL; }
+
   // Allocate packet
   packet_out = av_packet_alloc();
 
   co.is_active = true;
   conf.is_active = true;
 
-  // stream which connects to input
+  // Stream which connects to input, and output that receives encoded packets
   std::thread source(sourceThread);
-
-  // needs to pass through encoder to outputEBML
   std::thread sink(sinkThread);
 
   // run process

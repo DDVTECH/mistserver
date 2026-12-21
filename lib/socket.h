@@ -185,9 +185,11 @@ namespace Socket{
     void open(std::string host, int port, bool nonblock, bool with_ssl = false, const std::string & hostname = ""); // Open TCP connection.
     void open(std::string adres, bool nonblock = false); // Open Unix connection.
     void open(int write, int read);                      // Open from two existing file descriptors.
+    void open(clone, int sockNo);
 #ifdef SSL
     bool sslAccept(mbedtls_ssl_config * sslConf, mbedtls_ctr_drbg_context * dbgCtx);
 #endif
+    void setWriteFd(int fd);
     void close();                                        ///< Close connection.
     void drop();                                         ///< Close connection without shutdown.
     bool lock();
@@ -205,6 +207,7 @@ namespace Socket{
     int getReadSocket() const;
     int getPureSocket();    ///< Returns non-piped internal socket number.
     std::string getError(); ///< Returns a string describing the last error that occurred.
+    void preventShutdown(); ///< Sets doShutdown to false.
     bool connected() const; ///< Returns the connected-state for this socket.
     bool isAddress(const std::string &addr);
     bool isLocal(); ///< Returns true if remote address is a local address.

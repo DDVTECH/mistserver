@@ -95,18 +95,19 @@ namespace Mist{
   }
 
   bool InputAAC::preRun(){
-    inFile.open(config->getString("input"));
+    std::string inputPath = config->getString("input");
+    inFile.open(inputPath);
+    if (inputPath == "-") { inFile.binaryMode(); }
     if (!inFile || inFile.isEOF()){
-      Util::logExitReason(ER_READ_START_FAILURE, "Reading header for '%s' failed: Could not open input stream", config->getString("input").c_str());
+      Util::logExitReason(ER_READ_START_FAILURE, "Reading header for '%s' failed: Could not open input stream",
+                          inputPath.c_str());
       return false;
     }
-    
+
     struct stat statData;
     lastModTime = 0;
-    
-    if (stat(config->getString("input").c_str(), &statData) != -1){
-      lastModTime = statData.st_mtime;
-    }
+
+    if (stat(inputPath.c_str(), &statData) != -1) { lastModTime = statData.st_mtime; }
     return true;
   }
 
@@ -114,6 +115,7 @@ namespace Mist{
   // if the file disappears or changes, by polling the file's mtime.
   // If neither applies, calls the original function.
   bool InputAAC::keepRunning(bool updateActCtr){
+    if (config->getString("input") == "-") { return Input::keepRunning(updateActCtr); }
     struct stat statData;
     if (stat(config->getString("input").c_str(), &statData) == -1){
       INFO_MSG("Shutting down because input file disappeared");
@@ -130,6 +132,33 @@ namespace Mist{
   // Reads the first frame to init track
   // Then calls getNext untill all other frames have been added to the DTSH file
   bool InputAAC::readHeader(){
+    meta.reInit(config->getString("streamname"));
+    if (!readFirstFrame()) { return false; }
+    meta.update(thisPacket);
+
+    // Parse the rest of the ADTS frames
+    getNext(audioTrack);
+    while (thisPacket) {
+      meta.update(thisPacket);
+      getNext(audioTrack);
+    }
+
+    if (!inFile.seek(0)) { ERROR_MSG("Could not seek back to position 0!"); }
+    thisTime = 0;
+    return true;
+  }
+
+  // First frame is a read-once for pipes
+  void InputAAC::parseStreamHeader() {
+    if (!readFirstFrame()) {
+      config->is_active = false;
+      return;
+    }
+    framePending = true;
+  }
+
+  // Inits the track from the first frame, leaving that frame in thisPacket
+  bool InputAAC::readFirstFrame() {
     char *aacData;
     char *aacFrame;
     uint64_t frameSize = 0;
@@ -179,7 +208,6 @@ namespace Mist{
     }
     
     // Init track info
-    meta.reInit(config->getString("streamname"));
     audioTrack = meta.addTrack();
     meta.setID(audioTrack, audioTrack);
     meta.setInit(audioTrack, adtsPack.getInit());
@@ -189,29 +217,22 @@ namespace Mist{
     meta.setChannels(audioTrack, adtsPack.getChannelCount());
  
     // Add current frame info
+    thisIdx = audioTrack;
     thisPacket.genericFill(thisTime, 0, audioTrack, adtsPack.getPayload(), adtsPack.getPayloadSize(), filePos, false);
-    meta.update(thisPacket);
         
     // Update internal variables
     thisTime += (adtsPack.getSampleCount() * 1000) / adtsPack.getFrequency();
     filePos += frameSize;
-    
-    // Parse the rest of the ADTS frames
-    getNext(audioTrack);
-    while (thisPacket){
-      meta.update(thisPacket);
-      getNext(audioTrack);
-    }
-    
-    if (!inFile.seek(0))
-      ERROR_MSG("Could not seek back to position 0!");
-    thisTime = 0;
     return true;
   }
-  
+
   // Reads the ADTS frame at the current position then updates thisPacket
   // @param <idx> contains the trackID to which we want to add the ADTS payload
   void InputAAC::getNext(size_t idx){
+    if (framePending) {
+      framePending = false;
+      return;
+    }
     //packets should be initialised to null to ensure termination
     thisPacket.null();
 
@@ -297,6 +318,7 @@ namespace Mist{
    // @param <seekTime> timestamp of the DTSH entry containing required file pos info
    // @param <idx> trackID of the AAC track
   void InputAAC::seek(uint64_t seekTime, size_t idx){
+    if (config->getString("input") == "-") { return; }
     if (audioTrack == INVALID_TRACK_ID){
       std::set<size_t> trks = meta.getValidTracks();
       if (trks.size()){

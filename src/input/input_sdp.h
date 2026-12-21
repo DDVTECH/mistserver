@@ -1,12 +1,13 @@
 #include "input.h"
+
 #include <mist/dtsc.h>
-#include <mist/urireader.h>
 #include <mist/nal.h>
 #include <mist/rtp.h>
 #include <mist/sdp.h>
+#include <mist/urireader.h>
 #include <mist/url.h>
-#include <set>
-#include <string>
+
+#include <deque>
 
 namespace Mist{
   class InputSDP : public Input{
@@ -34,6 +35,10 @@ namespace Mist{
 
     // Gets and parses SDP file
     void parseStreamHeader();
+    // Conversion mode requires an override of this function
+    void getNext(size_t idx = INVALID_TRACK_ID);
+    // True if the earliest converted packet may be released
+    bool convertReady();
     // Passes incoming RTP packets to sorter
     bool parsePacket();
     // Checks if there are updates available to the SDP file
@@ -63,6 +68,12 @@ namespace Mist{
     std::map<size_t, uint32_t> currentSSRC;
     // Map prev SSRC in order to detect old packages to ignore
     std::map<size_t, uint32_t> oldSSRC;
+
+    // When converting keep a queue of received packets per track index, released in time order, and some stats
+    std::map<size_t, std::deque<DTSC::Packet>> convertQueue;
+    uint64_t lastReceive{0};
+    uint64_t convertStart{0};
+    bool flushed{false};
   };
 }// namespace Mist
 

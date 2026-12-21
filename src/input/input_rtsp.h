@@ -32,6 +32,8 @@ namespace Mist{
     void sendCommand(const std::string &cmd, const std::string &cUrl, const std::string &body,
                      const std::map<std::string, std::string> *extraHeaders = 0, bool reAuth = true);
     bool parsePacket(bool mustHave = false);
+    void getNext(size_t idx = INVALID_TRACK_ID);
+    bool convertReady();
     bool handleUDP();
     void streamMainLoop();
     Socket::Connection tcpCon;
@@ -54,6 +56,12 @@ namespace Mist{
     uint64_t lastSecs;
 
     std::string lastRequestedSetup;
+
+    // When converting keep a queue of received packets and some stats
+    std::map<size_t, std::deque<DTSC::Packet>> convertQueue; ///< Per track index, released in time order
+    uint64_t lastReceive{0};
+    uint64_t convertStart{0};
+    bool flushed{false};
   };
 }// namespace Mist
 

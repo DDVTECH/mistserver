@@ -512,13 +512,24 @@ pid_t Util::Procs::StartPiped(const char *const *argv, int *fdIn, int *fdOut, in
   }
 
   for (int fd : fd_close) { posix_spawn_file_actions_addclose(&childFdActions, fd); }
-  int ret;
-  // do{
-  ret = posix_spawnp(&pid, argv[0], &childFdActions, NULL, (char *const *)argv, environ);
-  // }while (ret && errno == EINTR);
-  posix_spawn_file_actions_destroy(&childFdActions);
 
-  if (ret) { FAIL_MSG("Could not start process %s: %s", Util::argStr(argv).c_str(), strerror(errno)); }
+  // Ensure signal handling and masking is set to default, rather than inheriting anything from the parent
+  posix_spawnattr_t childAttr;
+  sigset_t allSigs, noSigs;
+  sigemptyset(&noSigs);
+  sigfillset(&allSigs);
+  posix_spawnattr_init(&childAttr);
+  posix_spawnattr_setsigdefault(&childAttr, &allSigs);
+  posix_spawnattr_setsigmask(&childAttr, &noSigs);
+  posix_spawnattr_setflags(&childAttr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+
+  int ret;
+  ret = posix_spawnp(&pid, argv[0], &childFdActions, &childAttr, (char *const *)argv, environ);
+
+  posix_spawn_file_actions_destroy(&childFdActions);
+  posix_spawnattr_destroy(&childAttr);
+
+  if (ret) { FAIL_MSG("Could not start process %s: %s", Util::argStr(argv).c_str(), strerror(ret)); }
 
   if (fdIn && *fdIn == -1) {
     close(pipein[0]); // close unused read end

@@ -30,7 +30,7 @@ namespace Mist{
   }
 
   bool InputISMV::checkArguments(){
-    if (config->getString("input") == "-"){
+    if (config->getString("input") == "-") {
       Util::logExitReason(ER_FORMAT_SPECIFIC, "Input from stdin not yet supported");
       return false;
     }
@@ -44,9 +44,10 @@ namespace Mist{
   }
 
   bool InputISMV::preRun(){
-    inFile = fopen(config->getString("input").c_str(), "r");
+    std::string inputPath = config->getString("input");
+    inFile = fopen(inputPath.c_str(), "r");
     if (!inFile){
-      Util::logExitReason(ER_READ_START_FAILURE, "Opening input '%s' failed", config->getString("input").c_str());
+      Util::logExitReason(ER_READ_START_FAILURE, "Opening input '%s' failed", inputPath.c_str());
       return false;
     }
     return true;

@@ -1,5 +1,4 @@
 #include "input.h"
-#include <deque>
 #include <mist/dtsc.h>
 
 namespace Mist{
@@ -23,8 +22,13 @@ namespace Mist{
     bool readHeader();
     void getNext(size_t idx = INVALID_TRACK_ID);
     void seek(uint64_t seekTime, size_t idx = INVALID_TRACK_ID);
+    void parseStreamHeader();
+    size_t readAt(char *buf, uint64_t filePos);
 
     double timestamp;
+    std::string pipeBuf;
+    uint64_t pipePos{0};
+    bool isPiped{false};
 
     FILE *inFile;
   };

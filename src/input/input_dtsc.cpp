@@ -95,6 +95,7 @@ namespace Mist{
   }
 
   bool InputDTSC::needsLock() {
+    if (config->getString("input") == "-") return false;
     if (sourceUri.protocol != "dtsc" && sourceUri.protocol != "dtscs") return Input::needsLock();
     // For dtsc:// we need to know if the remote stream is VOD or live.
     // VOD streams need a lock (serve mode), live streams don't (stream mode).
@@ -168,7 +169,7 @@ namespace Mist{
 
   bool InputDTSC::openStreamSource(){
     if (sourceUri.host == "-") {
-      srcConn.open(fileno(stdout), fileno(stdin));
+      srcConn.open(fileno(stdin), -1);
       srcConn.Received().splitter.clear();
       return true;
     }
@@ -216,16 +217,13 @@ namespace Mist{
 
   bool InputDTSC::checkArguments(){
     sourceUri = config->getString("input");
-    if (!sourceUri.isLocalPath()) { return true; }
+    if (config->getString("input") == "-" || sourceUri.protocol == "dtsc" || sourceUri.protocol == "dtscs") return true;
     if (config->getString("streamname").size()) {
       if (config->getString("output") != "-"){
         Util::logExitReason(ER_FORMAT_SPECIFIC, "File output in player mode not supported");
         return false;
       }
     }
-
-    // Remote: we try and open a connection later in needHeader
-    if (sourceUri.protocol == "dtsc" || sourceUri.protocol == "dtscs") return true;
 
     // File: try and open the file
     if (!F.open(config->getString("input").c_str())) {
@@ -285,6 +283,7 @@ namespace Mist{
   }
 
   bool InputDTSC::needHeader() {
+    if (config->getString("input") == "-") return false;
     if (sourceUri.protocol != "dtsc" && sourceUri.protocol != "dtscs") return Input::needHeader();
     if (!infoReceived) getRemoteInfo();
     if (infoReceived && isLive) return false;
@@ -413,10 +412,9 @@ namespace Mist{
     }
     size_t moreHeader = 0;
     do{
-      char hdr[8];
-      char *ptr = hdr;
+      char *hdr = 0;
       F.seek(moreHeader);
-      if (F.readExact(ptr, 8)) {
+      if (!F.readExact(hdr, 8)) {
         Util::logExitReason(ER_READ_START_FAILURE, "Reading header for '%s' failed: Could not read header @ bpos %zu", config->getString("input").c_str(), moreHeader);
         return false;
       }
@@ -425,11 +423,12 @@ namespace Mist{
         return false;
       }
       size_t pktLen = Bit::btohl(hdr + 4);
-      char *pkt = (char *)malloc(8 + pktLen * sizeof(char));
+      char *pkt = 0;
       F.seek(moreHeader);
-      if (F.readExact(pkt, 8 + pktLen)) {
-        free(pkt);
-        FAIL_MSG("Could not read packet @ bpos %zu", moreHeader);
+      if (!F.readExact(pkt, 8 + pktLen)) {
+        Util::logExitReason(ER_READ_START_FAILURE, "Reading header for '%s' failed: Could not read packet @ bpos %zu",
+                            config->getString("input").c_str(), moreHeader);
+        return false;
       }
       DTSC::Scan S(pkt + 8, pktLen);
       if (S.hasMember("moreheader") && S.getMember("moreheader").asInt()){
@@ -438,9 +437,61 @@ namespace Mist{
         moreHeader = 0;
         meta.reInit(isSingular() ? streamName : "", S);
       }
-
-      free(pkt);
     }while (moreHeader);
+    if (!meta) { return false; }
+
+    // Raw tracks only keep a ring of embedded frames, without keys/parts to index a file with
+    for (auto it : M.getValidTracks()) {
+      if (!M.hasEmbeddedFrames(it)) { continue; }
+      Util::logExitReason(ER_FORMAT_SPECIFIC, "Reading header for '%s' failed: raw %s track %zu can only be read from piped DTSC",
+                          config->getString("input").c_str(), M.getCodec(it).c_str(), it);
+      return false;
+    }
+
+    // Piped DTSC files have headers dwithout any key/part data, scan the file to generate it
+    bool needScan = false;
+    for (auto it : M.getValidTracks()) {
+      if (M.parts(it).getPresent()) continue;
+      needScan = true;
+      break;
+    }
+    if (!needScan) return meta;
+
+    INFO_MSG("Header contains no key data, scanning file to generate it");
+    meta.setLive(false);
+    meta.setVod(true);
+    uint64_t bPos = 0;
+    std::string pBuf;
+    char *hdr = 0;
+
+    while (config->is_active && F.seek(bPos) && F.readExact(hdr, 8)) {
+      uint32_t pktLen = Bit::btohl(hdr + 4);
+      if (!memcmp(hdr, DTSC::Magic_Header, 4)) {
+        bPos += 8 + pktLen;
+        continue;
+      }
+      if (memcmp(hdr, DTSC::Magic_Packet2, 4) && memcmp(hdr, DTSC::Magic_Packet, 4)) {
+        WARN_MSG("Invalid packet header @ %" PRIu64 ", stopping scan", bPos);
+        break;
+      }
+      pBuf.resize(8 + pktLen);
+      memcpy((char *)pBuf.data(), hdr, 8);
+      char *body = 0;
+      if (!F.readExact(body, pktLen)) {
+        WARN_MSG("Truncated packet @ %" PRIu64 ", stopping scan", bPos);
+        break;
+      }
+      memcpy((char *)pBuf.data() + 8, body, pktLen);
+      DTSC::Packet P(pBuf.data(), pBuf.size(), true);
+      size_t idx = M.trackIDToIndex(P.getTrackId());
+      if (idx != INVALID_TRACK_ID) {
+        char *data;
+        size_t dataLen;
+        P.getString("data", data, dataLen);
+        meta.update(P.getTime(), P.getInt("offset"), idx, dataLen, bPos, P.getFlag("keyframe"), P.getData().size());
+      }
+      bPos += 8 + pktLen;
+    }
     return meta;
   }
 
@@ -449,22 +500,20 @@ namespace Mist{
       getNextFromStream(idx);
       return;
     }
-    if (!currentPositions.size()){
-      WARN_MSG("No seek positions set - returning empty packet.");
+    if (!currentPositions.size()) {
+      if (!streamName.size())
+        Util::logExitReason(ER_CLEAN_EOF, "End of file reached");
+      else
+        WARN_MSG("No seek positions set - returning empty packet.");
       thisPacket.null();
       return;
     }
     seekPos thisPos = *currentPositions.begin();
     F.seek(thisPos.bytePos);
-    if (F.isEOF()) {
-      thisPacket.null();
-      Util::logExitReason(ER_CLEAN_EOF, "End of file reached");
-      return;
-    }
     currentPositions.erase(currentPositions.begin());
     lastReadPos = F.getPos();
-    char *ptr = buffer;
-    if (F.readExact(ptr, 4)) {
+    char *ptr = 0;
+    if (!F.readExact(ptr, 4)) {
       if (F.isEOF()) {
         Util::logExitReason(ER_CLEAN_EOF, "End of file reached while seeking @ %" PRIu64, lastReadPos);
       } else {
@@ -473,8 +522,17 @@ namespace Mist{
       thisPacket.null();
       return;
     }
-    if (memcmp(buffer, DTSC::Magic_Header, 4) == 0){
-      seekNext(thisPacket.getTime(), thisPacket.getTrackId(), true);
+    memcpy(buffer, ptr, 4);
+    if (memcmp(buffer, DTSC::Magic_Header, 4) == 0) {
+      if (!F.readExact(ptr, 4)) {
+        Util::logExitReason(ER_CLEAN_EOF, "End of file reached in header @ %" PRIu64, lastReadPos);
+        thisPacket.null();
+        return;
+      }
+      memcpy(buffer + 4, ptr, 4);
+      seekPos skipPos = thisPos;
+      skipPos.bytePos += 8 + Bit::btohl(buffer + 4);
+      currentPositions.insert(skipPos);
       getNext(idx);
       return;
     }
@@ -487,25 +545,25 @@ namespace Mist{
       thisPacket.null();
       return;
     }
-    ptr += 4;
-    if (F.readExact(ptr, 4)) {
+    if (!F.readExact(ptr, 4)) {
       Util::logExitReason(ER_FORMAT_SPECIFIC, "Could not read packet size @ %" PRIu64, lastReadPos);
       thisPacket.null();
       return;
     }
+    memcpy(buffer + 4, ptr, 4);
     std::string pBuf;
     uint32_t packSize = Bit::btohl(buffer + 4);
     pBuf.resize(8 + packSize);
     memcpy((char *)pBuf.data(), buffer, 8);
-    ptr = &pBuf[0] + 8;
-    if (F.readExact(ptr, packSize)) {
+    if (!F.readExact(ptr, packSize)) {
       Util::logExitReason(ER_FORMAT_SPECIFIC, "Could not read packet @ %" PRIu64, lastReadPos);
       thisPacket.null();
       return;
     }
+    memcpy((char *)pBuf.data() + 8, ptr, packSize);
     thisPacket.reInit(pBuf.data(), pBuf.size());
     thisTime = thisPacket.getTime();
-    thisIdx = thisPacket.getTrackId();
+    thisIdx = M.trackIDToIndex(thisPacket.getTrackId());
     seekNext(thisPos.seekTime, thisPos.trackID);
     F.seek(thisPos.bytePos);
   }
@@ -595,17 +653,12 @@ namespace Mist{
   void InputDTSC::seekNext(uint64_t ms, size_t trackIdx, bool forceSeek){
     seekPos tmpPos;
     tmpPos.trackID = trackIdx;
-    if (!forceSeek && thisPacket && ms >= thisPacket.getTime() && trackIdx >= thisPacket.getTrackId()){
+    if (!forceSeek && thisPacket && ms >= thisPacket.getTime() && M.getID(trackIdx) >= thisPacket.getTrackId()) {
       tmpPos.seekTime = thisPacket.getTime();
       tmpPos.bytePos = F.getPos();
-    }else{
+    } else {
       tmpPos.seekTime = 0;
       tmpPos.bytePos = 0;
-    }
-    if (F.isEOF()) {
-      F.seek(0);
-      tmpPos.bytePos = 0;
-      tmpPos.seekTime = 0;
     }
     DTSC::Keys keys(M.keys(trackIdx));
     uint32_t keyNum = M.getKeyNumForTime(trackIdx, ms);
@@ -615,26 +668,24 @@ namespace Mist{
     }
     bool foundPacket = false;
     while (!foundPacket){
-      lastReadPos = F.getPos();
-      if (F.isEOF()) {
-        WARN_MSG("Reached EOF during seek to %" PRIu64 " in track %zu - aborting @ %" PRIu64, ms, trackIdx, lastReadPos);
-        return;
-      }
       // Seek to first packet after ms.
       F.seek(tmpPos.bytePos);
       lastReadPos = F.getPos();
       // read the header
-      char header[20];
-      char *ptr = header;
-      if (F.readExact(ptr, 20)) {
-        WARN_MSG("Could not read header from file. Much sadface.");
+      char *header = 0;
+      if (!F.readExact(header, 20)) {
+        if (F.isEOF()) {
+          HIGH_MSG("Reached EOF during seek to %" PRIu64 " in track %zu", ms, trackIdx);
+        } else {
+          WARN_MSG("Could not read header from file. Much sadface.")
+        };
         return;
       }
       // check if packetID matches, if not, skip size + 8 bytes.
       uint32_t packSize = Bit::btohl(header + 4);
       uint32_t packID = Bit::btohl(header + 8);
-      if (memcmp(header, DTSC::Magic_Packet2, 4) != 0 || packID != trackIdx){
-        if (memcmp(header, "DT", 2) != 0){
+      if (memcmp(header, DTSC::Magic_Packet2, 4) != 0 || packID != M.getID(trackIdx)) {
+        if (memcmp(header, "DT", 2) != 0) {
           WARN_MSG("Invalid header during seek to %" PRIu64 " in track %zu @ %" PRIu64
                    " - resetting bytePos from %" PRIu64 " to zero",
                    ms, trackIdx, lastReadPos, tmpPos.bytePos);

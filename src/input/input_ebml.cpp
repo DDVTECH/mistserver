@@ -66,6 +66,9 @@ namespace Mist{
     capa["codecs"]["video"].append("theora");
     capa["codecs"]["video"].append("MPEG2");
     capa["codecs"]["video"].append("JPEG");
+    capa["codecs"]["video"].append("YUYV");
+    capa["codecs"]["video"].append("UYVY");
+    capa["codecs"]["video"].append("NV12");
     capa["codecs"]["audio"].append("opus");
     capa["codecs"]["audio"].append("vorbis");
     capa["codecs"]["audio"].append("AAC");
@@ -261,7 +264,7 @@ namespace Mist{
     parser.flush();
     parser.enableData(true);
 
-    meta.inputLocalVars["version"] = 2;
+    meta.inputLocalVars["version"] = 3;
     return true;
   }
 
@@ -301,6 +304,7 @@ namespace Mist{
   }
 
   void InputEBML::seek(uint64_t seekTime, size_t idx){
+    if (streamName.empty() && !inFile.isSeekable()) return;
     parser.flush();
     uint64_t mainTrack = M.mainTrack();
 

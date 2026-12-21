@@ -833,8 +833,8 @@ namespace Mist{
     getNext();
     while (thisPacket){
       outMeta.updatePosOverride(thisPacket, bpos);
-      file.write(thisPacket.getData(), thisPacket.getDataLen());
-      bpos += thisPacket.getDataLen();
+      file.write(thisPacket.getData(), thisPacket.getData().size());
+      bpos += thisPacket.getData().size();
       getNext();
     }
     // close file
@@ -1704,7 +1704,7 @@ namespace Mist{
           bufferNext(srtPack.getTime(), 0, idx, data, dataLen, srtPack.getInt("bpos"),
                      srtPack.getFlag("keyframe"), page);
           ++packCounter;
-          byteCounter += srtPack.getDataLen();
+          byteCounter += srtPack.getData().size();
           lastBuffered = srtPack.getTime();
         }
         getNextSrt();
@@ -1777,7 +1777,7 @@ namespace Mist{
           bufferNext(thisTime, thisPacket.getInt("offset"), idx, data, dataLen,
                      thisPacket.getInt("bpos"), thisPacket.getFlag("keyframe"), page);
           ++packCounter;
-          byteCounter += thisPacket.getDataLen();
+          byteCounter += thisPacket.getData().size();
           lastBuffered = thisTime;
         }
         inputServeStats();

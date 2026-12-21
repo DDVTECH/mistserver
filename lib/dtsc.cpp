@@ -37,49 +37,29 @@ namespace DTSC{
   /// The mask that will be set by the current process for new tracks
   uint8_t trackValidDefault = TRACK_VALID_ALL;
 
-  /// Default constructor for packets - sets a null pointer and invalid packet.
-  Packet::Packet(){
-    data = NULL;
-    bufferLen = 0;
-    dataLen = 0;
-    master = false;
-    version = DTSC_INVALID;
-    prevNalSize = 0;
-  }
-
   /// Copy constructor for packets, copies an existing packet with same noCopy flag as original.
-  Packet::Packet(const Packet &rhs, size_t idx){
-    master = false;
-    bufferLen = 0;
-    data = NULL;
-    if (rhs.data && rhs.dataLen){
-      reInit(rhs.data, rhs.dataLen);
-      if (idx != INVALID_TRACK_ID){Bit::htobl(data + 8, idx);}
-    }else{
+  /// Sets the track id to trkId, but only if the storage is read-write and trkId is not INVALID_TRACK_ID.
+  Packet::Packet(const Packet & rhs, size_t trkId) {
+    if (!rhs) {
       null();
+      return;
     }
+
+    reInit(rhs.data, rhs.data.size(), rhs.data.readOnly());
+    if (!data.readOnly() && trkId != INVALID_TRACK_ID) { Bit::htobl(data + 8, trkId); }
   }
 
   /// Data constructor for packets, either references or copies a packet from raw data.
   Packet::Packet(const char *data_, unsigned int len, bool noCopy){
-    master = false;
-    bufferLen = 0;
-    data = NULL;
     reInit(data_, len, noCopy);
-  }
-
-  /// This destructor clears frees the data pointer if the packet was not a reference.
-  Packet::~Packet(){
-    if (master && data){free(data);}
   }
 
   /// Copier for packets, copies an existing packet with same noCopy flag as original.
   /// If going from copy to noCopy, this will free the data pointer first.
   void Packet::operator=(const Packet &rhs){
-    if (master && !rhs.master){null();}
-    if (rhs && rhs.data && rhs.dataLen){
-      reInit(rhs.data, rhs.dataLen, !rhs.master);
-    }else{
+    if (rhs) {
+      reInit(rhs.data, rhs.data.size(), rhs.data.readOnly());
+    } else {
       null();
     }
   }
@@ -88,19 +68,8 @@ namespace DTSC{
   /// Valid packets have a length of at least 8, known header type, and length equal to the length
   /// set in the header.
   Packet::operator bool() const{
-    if (!data){
-      DONTEVEN_MSG("No data");
-      return false;
-    }
-    if (dataLen < 8){
-      VERYHIGH_MSG("Datalen < 8");
-      return false;
-    }
-    if (version == DTSC_INVALID){
-      VERYHIGH_MSG("No valid version");
-      return false;
-    }
-    if (ntohl(((int *)data)[1]) + 8 > dataLen){
+    if (data.size() < 8 || version == DTSC_INVALID) { return false; }
+    if (ntohl(((const int *)(const char *)data)[1]) + 8 > data.size()) {
       VERYHIGH_MSG("Length mismatch");
       return false;
     }
@@ -112,29 +81,23 @@ namespace DTSC{
   packType Packet::getVersion() const{return version;}
 
   /// Resets this packet back to the same state as if it had just been freshly constructed.
-  /// If needed, this frees the data pointer.
+  /// The data pointer is kept allocated until either destroyed or overwritten with a readOnly pointer.
   void Packet::null(){
-    if (master && data){free(data);}
-    master = false;
-    data = NULL;
-    bufferLen = 0;
-    dataLen = 0;
+    data.truncate(0);
     version = DTSC_INVALID;
   }
 
-  /// Internally used resize function for when operating in copy mode and the internal buffer is too
-  /// small. It will only resize up, never down.
-  ///\param len The length th scale the buffer up to if necessary
-  void Packet::resize(size_t len){
-    if (master && len > bufferLen){
-      char *tmp = (char *)realloc(data, len);
-      if (tmp){
-        data = tmp;
-        bufferLen = len;
-      }else{
-        FAIL_MSG("Out of memory on parsing a packet");
-      }
-    }
+  /// Swaps two packets by swapping their internal storage.
+  void Packet::swap(Packet & pkt) {
+    data.swap(pkt.getData());
+    setVersion(false);
+    pkt.setVersion(false);
+  }
+
+  /// Re-initializes the packet by swapping its internal storage with the passed ResizeablePointer.
+  void Packet::reInit(Util::ResizeablePointer & dtscData) {
+    data.swap(dtscData);
+    setVersion(false);
   }
 
   ///\brief Initializes a packet with new data
@@ -161,29 +124,15 @@ namespace DTSC{
       return;
     }
     if (len <= 0){len = ntohl(((int *)data_)[1]) + 8;}
-    // clear any existing controlled contents
-    if (master && noCopy){null();}
-    // set control flag to !noCopy
-    master = !noCopy;
     // either copy the data, or only the pointer, depending on flag
     if (noCopy){
-      data = (char *)data_;
+      Util::ResizeablePointer tmpData(data_, len, false);
+      data.swap(tmpData);
+      // tmpData goes out of scope and frees the previous data pointer if needed
     }else{
-      resize(len);
-      memcpy(data, data_, len);
+      data.assign(data_, len);
     }
-    // check header type and store packet length
-    dataLen = len;
-    version = DTSC_INVALID;
-    if (len < 4){
-      FAIL_MSG("ReInit received a packet with size < 4");
-      return;
-    }
-    if (!memcmp(data, Magic_Packet2, 4)){version = DTSC_V2;}
-    if (!memcmp(data, Magic_Packet, 4)){version = DTSC_V1;}
-    if (!memcmp(data, Magic_Header, 4)){version = DTSC_HEAD;}
-    if (!memcmp(data, Magic_Command, 4)){version = DTCM;}
-    if (version == DTSC_INVALID){FAIL_MSG("ReInit received a packet with invalid header");}
+    setVersion();
   }
 
   /// Re-initializes this Packet to contain a generic DTSC packet with the given data fields.
@@ -191,8 +140,6 @@ namespace DTSC{
   /// If given a NULL pointer and a zero size, an empty packet is created.
   void Packet::genericFill(uint64_t packTime, int64_t packOffset, uint32_t packTrack, const char *packData,
                            size_t packDataSize, uint64_t packBytePos, bool isKeyframe){
-    null();
-    master = true;
     // time and trackID are part of the 20-byte header.
     // the container object adds 4 bytes (plus 2+namelen for each content, see below)
     // offset, if non-zero, adds 9 bytes (integer type) and 8 bytes (2+namelen)
@@ -206,10 +153,15 @@ namespace DTSC{
     }
     unsigned int sendLen =
         24 + (packOffset ? 17 : 0) + (packBytePos ? 15 : 0) + (isKeyframe ? 19 : 0) + packDataSize + 11;
-    resize(sendLen);
+    data.truncate(0);
+    if (data.readOnly()) { data.assign(0, 0); }
+    if (!data.allocate(sendLen)) {
+      FAIL_MSG("Could not allocate data for Packet::genericFill!");
+      null();
+      return;
+    }
     // set internal variables
     version = DTSC_V2;
-    dataLen = sendLen;
     // write the first 20 bytes
     memcpy(data, "DTP2", 4);
     Bit::htobl(data + 4, sendLen - 8);
@@ -236,6 +188,7 @@ namespace DTSC{
     memcpy(data + offset + 11, packData ? packData : 0, packDataSize);
     // finish container with 0x0000EE
     memcpy(data + offset + 11 + packDataSize, "\000\000\356", 3);
+    data.append(0, sendLen);
   }
 
   /// sets the keyframe byte.
@@ -258,44 +211,66 @@ namespace DTSC{
   }
 
   void Packet::appendData(const char *appendData, uint32_t appendLen){
-    resize(dataLen + appendLen);
-    memcpy(data + dataLen - 3, appendData, appendLen);
-    memcpy(data + dataLen - 3 + appendLen, "\000\000\356", 3); // end container
-    dataLen += appendLen;
+    if (!data.allocate(data.size() + appendLen)) {
+      FAIL_MSG("Could not allocate memory for Packet::appendData!");
+      return;
+    }
+    // Append the actual data
+    memcpy(data + data.size() - 3, appendData, appendLen);
+    memcpy(data + data.size() - 3 + appendLen, "\000\000\356", 3); // end container
+    // Make ResizeablePointer aware of the append
+    data.append(0, appendLen);
+    // Update header size field
     Bit::htobl(data + 4, Bit::btohl(data + 4) + appendLen);
+    // Update data string length field
     uint32_t offset = getDataStringLenOffset();
     Bit::htobl(data + offset, Bit::btohl(data + offset) + appendLen);
   }
 
   void Packet::appendNal(const char *appendData, uint32_t appendLen){
     if (appendLen == 0){return;}
-
-    resize(dataLen + appendLen + 4);
-    Bit::htobl(data + dataLen - 3, appendLen);
-    memcpy(data + dataLen - 3 + 4, appendData, appendLen);
-    memcpy(data + dataLen - 3 + 4 + appendLen, "\000\000\356", 3); // end container
-    dataLen += appendLen + 4;
+    if (!data.allocate(data.size() + appendLen + 4)) {
+      FAIL_MSG("Could not allocate memory for Packet::appendNal!");
+      return;
+    }
+    // Append the actual data
+    Bit::htobl(data + data.size() - 3, appendLen);
+    memcpy(data + data.size() - 3 + 4, appendData, appendLen);
+    memcpy(data + data.size() - 3 + 4 + appendLen, "\000\000\356", 3); // end container
+    // Make ResizeablePointer aware of the append
+    data.append(0, appendLen + 4);
+    // Update header size field
     Bit::htobl(data + 4, Bit::btohl(data + 4) + appendLen + 4);
+    // Update data string length field
     uint32_t offset = getDataStringLenOffset();
     Bit::htobl(data + offset, Bit::btohl(data + offset) + appendLen + 4);
-
+    // Store size of last-written NAL unit
     prevNalSize = appendLen;
   }
 
   void Packet::upgradeNal(const char *appendData, uint32_t appendLen){
     if (appendLen == 0){return;}
-    uint64_t sizeOffset = dataLen - 3 - 4 - prevNalSize;
+    uint64_t sizeOffset = data.size() - 3 - 4 - prevNalSize;
     if (Bit::btohl(data + sizeOffset) != prevNalSize){
       FAIL_MSG("PrevNalSize state not correct");
       return;
     }
-    resize(dataLen + appendLen); // Not + 4 as size bytes have already been written here.
+    // Not + 4 as size bytes have already been written here.
+    if (!data.allocate(data.size() + appendLen)) {
+      FAIL_MSG("Could not allocate memory for Packet::upgradeNal!");
+      return;
+    }
+    // Update NAL size field(s)
     Bit::htobl(data + sizeOffset, prevNalSize + appendLen);
     prevNalSize += appendLen;
-    memcpy(data + dataLen - 3, appendData, appendLen);
-    memcpy(data + dataLen - 3 + appendLen, "\000\000\356", 3); // end container
-    dataLen += appendLen;
+    // Append the actual data
+    memcpy(data + data.size() - 3, appendData, appendLen);
+    memcpy(data + data.size() - 3 + appendLen, "\000\000\356", 3); // end container
+    // Make ResizeablePointer aware of the append
+    data.append(0, appendLen);
+    // Update header size field
     Bit::htobl(data + 4, Bit::btohl(data + 4) + appendLen);
+    // Update data string length field
     uint32_t offset = getDataStringLenOffset();
     Bit::htobl(data + offset, Bit::btohl(data + offset) + appendLen);
   }
@@ -430,16 +405,16 @@ namespace DTSC{
   }
 
   void Packet::setTime(uint64_t _time){
-    if (!master){
-      INFO_MSG("Can't set the time for this packet, as it is not master.");
+    if (data.readOnly()) {
+      INFO_MSG("Can't set the time for this packet, as it is read-only");
       return;
     }
     Bit::htobll(data + 12, _time);
   }
 
   void Packet::nullMember(const std::string & memb){
-    if (!master){
-      INFO_MSG("Can't null '%s' for this packet, as it is not master.", memb.c_str());
+    if (data.readOnly()) {
+      INFO_MSG("Can't null '%s' for this packet, as it is read-only", memb.c_str());
       return;
     }
     getScan().nullMember(memb);
@@ -454,29 +429,27 @@ namespace DTSC{
 
   ///\brief Returns a pointer to the payload of this packet.
   ///\return A pointer to the payload of this packet.
-  char *Packet::getData() const{return data;}
+  const Util::ResizeablePointer & Packet::getData() const {
+    return data;
+  }
 
-  ///\brief Returns the size of this packet.
-  ///\return The size of this packet.
-  uint32_t Packet::getDataLen() const{return dataLen;}
+  ///\brief Returns a pointer to the payload of this packet.
+  ///\return A pointer to the payload of this packet.
+  Util::ResizeablePointer & Packet::getData() {
+    return data;
+  }
 
   ///\brief Returns the size of the payload of this packet.
   ///\return The size of the payload of this packet.
   uint32_t Packet::getPayloadLen() const{
-    if (version == DTSC_V2){
-      return dataLen - 20;
-    }else{
-      return dataLen - 8;
-    }
+    return data.size() - (version == DTSC_V2 ? 20 : 8);
   }
 
   /// Returns a DTSC::Scan instance to the contents of this packet.
   /// May return an invalid instance if this packet is invalid.
   Scan Packet::getScan() const{
-    if (!*this || !getDataLen() || !getPayloadLen() || getDataLen() <= getPayloadLen()){
-      return Scan();
-    }
-    return Scan(data + (getDataLen() - getPayloadLen()), getPayloadLen());
+    if (!*this || !data.size() || !getPayloadLen() || data.size() <= getPayloadLen()) { return Scan(); }
+    return Scan((char *)(const char *)data + (version == DTSC_V2 ? 20 : 8), getPayloadLen());
   }
 
   ///\brief Converts the packet into a JSON value
@@ -484,8 +457,8 @@ namespace DTSC{
   JSON::Value Packet::toJSON() const{
     JSON::Value result;
     uint32_t i = 8;
-    if (getVersion() == DTSC_V1){JSON::fromDTMI(data, dataLen, i, result);}
-    if (getVersion() == DTSC_V2){JSON::fromDTMI2(data, dataLen, i, result);}
+    if (getVersion() == DTSC_V1) { JSON::fromDTMI(data, data.size(), i, result); }
+    if (getVersion() == DTSC_V2) { JSON::fromDTMI2(data, data.size(), i, result); }
     return result;
   }
 
@@ -497,6 +470,20 @@ namespace DTSC{
     out << getTrackId() << "@" << getTime() << ": " << len << " bytes";
     if (hasMember("keyframe")){out << " (keyframe)";}
     return out.str();
+  }
+
+  void Packet::setVersion(bool warnEmpty) {
+    version = DTSC_INVALID;
+    if (!warnEmpty && !data.size()) { return; }
+    if (data.size() < 4) {
+      FAIL_MSG("ReInit received a packet with size < 4");
+      return;
+    }
+    if (!memcmp(data, Magic_Packet2, 4)) { version = DTSC_V2; }
+    if (!memcmp(data, Magic_Packet, 4)) { version = DTSC_V1; }
+    if (!memcmp(data, Magic_Header, 4)) { version = DTSC_HEAD; }
+    if (!memcmp(data, Magic_Command, 4)) { version = DTCM; }
+    if (version == DTSC_INVALID) { FAIL_MSG("ReInit received a packet with invalid header"); }
   }
 
   /// Create an invalid DTSC::Scan object by default.
@@ -3011,17 +2998,17 @@ namespace DTSC{
     char *data;
     size_t dataLen;
     pack.getString("data", data, dataLen);
-    update(pack.getTime(), pack.getInt("offset"), pack.getTrackId(), dataLen, bpos,
-           pack.getFlag("keyframe"), pack.getDataLen());
+    update(pack.getTime(), pack.getInt("offset"), pack.getTrackId(), dataLen, bpos, pack.getFlag("keyframe"),
+           pack.getData().size());
   }
 
   ///\brief Updates a meta object given a DTSC::Packet
-  void Meta::update(const DTSC::Packet &pack){
+  void Meta::update(const DTSC::Packet & pack) {
     char *data;
     size_t dataLen;
     pack.getString("data", data, dataLen);
     update(pack.getTime(), pack.getInt("offset"), pack.getTrackId(), dataLen, pack.getInt("bpos"),
-           pack.getFlag("keyframe"), pack.getDataLen());
+           pack.getFlag("keyframe"), pack.getData().size());
   }
 
   jitterTimer::jitterTimer(){
@@ -3561,7 +3548,6 @@ namespace DTSC{
         dataLen += ((it.second.keys.getPresent() * DTSH_KEY_SIZE) + 11);
         dataLen += ((it.second.keys.getPresent() * 4) + 15);
         dataLen += ((it.second.parts.getPresent() * DTSH_PART_SIZE) + 12);
-        // dataLen += ivecs.size() * 8 + 12; /*LTS*/
         if (it.second.track.getInt("missedFrags")) { dataLen += 23; }
       }
         if (reID && getSourceTrack(it.first) != INVALID_TRACK_ID) { dataLen += 17; }
@@ -3573,11 +3559,6 @@ namespace DTSC{
           dataLen += 64;
         }
     }
-    /*
-    if (sourceURI.size()){
-      dataLen += 13 + sourceURI.size();
-    }
-    */
     if (getUUID().size()) { dataLen += 11 + getUUID().size(); }
     return dataLen + 8; // add 8 bytes header
   }

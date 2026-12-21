@@ -66,8 +66,8 @@ namespace Util{
   /// Helper class that maintains a resizeable pointer and will free it upon deletion of the class.
   class ResizeablePointer{
   public:
-    ResizeablePointer();
-    ResizeablePointer(const void *const data, const size_t len);
+    ResizeablePointer() {}
+    ResizeablePointer(const void *const data, const size_t len, bool copy = true);
     ResizeablePointer(const ResizeablePointer & rhs);
     ResizeablePointer& operator= (const ResizeablePointer& rhs);
     ~ResizeablePointer();
@@ -83,6 +83,7 @@ namespace Util{
     void shift(size_t byteCount);
     void swap(ResizeablePointer & rhs);
     uint32_t rsize();
+    bool readOnly() const;
     void truncate(const size_t newLen);
     inline operator char *(){return (char *)ptr;}
     inline operator const char *() const{return (const char *)ptr;}
@@ -91,10 +92,10 @@ namespace Util{
     bool operator<(const ResizeablePointer & rhs) const;
 
   private:
-    void *ptr;
-    size_t currSize;
-    size_t maxSize;
-    bool ro;
+    void *ptr{0};
+    size_t currSize{0};
+    size_t maxSize{0};
+    bool ro{false};
   };
 
   void logParser(

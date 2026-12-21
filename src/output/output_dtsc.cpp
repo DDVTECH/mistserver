@@ -346,7 +346,7 @@ namespace Mist{
     DTSC::Packet p(thisPacket, thisIdx+1);
     if (M.hasEmbeddedFrames(thisIdx)) { p.genericFill(thisTime, 0, thisIdx + 1, thisData, thisDataLen, 0, true); }
     myConn.setBlocking(true);
-    myConn.SendNow(p.getData(), p.getDataLen());
+    myConn.SendNow(p.getData(), p.getData().size());
     myConn.setBlocking(false);
     lastActive = Util::epoch();
     // If selectable tracks changed, set sentHeader to false to force it to send init data

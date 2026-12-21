@@ -60,7 +60,9 @@ namespace Mist{
     config = cfg;
   }
 
-  void OutRaw::sendNext(){myConn.SendNow(thisPacket.getData(), thisPacket.getDataLen());}
+  void OutRaw::sendNext() {
+    myConn.SendNow(thisPacket.getData(), thisPacket.getData().size());
+  }
 
   void OutRaw::sendHeader(){
     myMeta.send(myConn);

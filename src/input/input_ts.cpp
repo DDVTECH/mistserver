@@ -461,8 +461,8 @@ namespace Mist{
           char *data;
           size_t dataLen;
           headerPack.getString("data", data, dataLen);
-          meta.update(headerPack.getTime(), headerPack.getInt("offset"), idx, dataLen,
-                      headerPack.getInt("bpos"), headerPack.getFlag("keyframe"), headerPack.getDataLen());
+          meta.update(headerPack.getTime(), headerPack.getInt("offset"), idx, dataLen, headerPack.getInt("bpos"),
+                      headerPack.getFlag("keyframe"), headerPack.getData().size());
         }
         //Set progress counter
         if (streamStatus && streamStatus.len > 1 && reader.getSize()){
@@ -483,8 +483,8 @@ namespace Mist{
       char *data;
       size_t dataLen;
       headerPack.getString("data", data, dataLen);
-      meta.update(headerPack.getTime(), headerPack.getInt("offset"), idx, dataLen,
-                  headerPack.getInt("bpos"), headerPack.getFlag("keyframe"), headerPack.getDataLen());
+      meta.update(headerPack.getTime(), headerPack.getInt("offset"), idx, dataLen, headerPack.getInt("bpos"),
+                  headerPack.getFlag("keyframe"), headerPack.getData().size());
     }
     return true;
   }

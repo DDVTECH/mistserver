@@ -233,6 +233,6 @@ bool AnalyserDTSC::parsePacket(){
   default: FAIL_MSG("Invalid DTSC packet @ byte %" PRIu64, totalBytes); break;
   }
 
-  totalBytes += P.getDataLen();
+  totalBytes += P.getData().size();
   return true;
 }

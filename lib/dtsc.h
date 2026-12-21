@@ -110,14 +110,15 @@ namespace DTSC{
   /// content. The len is always without the first 8 bytes counted.
   class Packet{
   public:
-    Packet();
-    Packet(const Packet &rhs, size_t idx = INVALID_TRACK_ID);
+    Packet() {}
+    Packet(const Packet & rhs, size_t trkId = INVALID_TRACK_ID);
     Packet(const char *data_, unsigned int len, bool noCopy = false);
-    virtual ~Packet();
     void null();
     void operator=(const Packet &rhs);
     operator bool() const;
     packType getVersion() const;
+    void swap(Packet & pkt);
+    void reInit(Util::ResizeablePointer & dtscData);
     void reInit(const char *data_, unsigned int len, bool noCopy = false);
     void genericFill(uint64_t packTime, int64_t packOffset, uint32_t packTrack, const char *packData,
                      size_t packDataSize, uint64_t packBytePos, bool isKeyframe);
@@ -136,8 +137,8 @@ namespace DTSC{
     void setTime(uint64_t _time);
     void nullMember(const std::string & memb);
     size_t getTrackId() const;
-    char *getData() const;
-    uint32_t getDataLen() const;
+    const Util::ResizeablePointer & getData() const;
+    Util::ResizeablePointer & getData();
     uint32_t getPayloadLen() const;
     uint32_t getDataStringLen();
     size_t getDataStringLenOffset();
@@ -146,14 +147,12 @@ namespace DTSC{
     Scan getScan() const;
 
   protected:
-    bool master;
-    packType version;
-    void resize(size_t size);
-    char *data;
-    uint32_t bufferLen;
-    uint32_t dataLen;
+    packType version{DTSC_INVALID};
+    Util::ResizeablePointer data;
+    uint64_t prevNalSize{0};
 
-    uint64_t prevNalSize;
+  private:
+    void setVersion(bool warnEmpty = true);
   };
 
   /// A child class of DTSC::Packet, which allows overriding the packet time efficiently.
@@ -219,17 +218,17 @@ namespace DTSC{
       std::string codec; ///< Codec
       std::string lang; ///< Language code
       std::string init; ///< Init data (AKA CodecPrivateData)
-      size_t id; ///< track id
+      size_t id{0}; ///< track id
 
       // Audio specific
-      size_t rate; ///< sample rate
-      size_t size; ///< sample size
-      uint8_t channels; ///< channel count
+      size_t rate{0}; ///< sample rate
+      size_t size{0}; ///< sample size
+      uint8_t channels{0}; ///< channel count
 
       // Video specific
-      size_t width; ///< Video width
-      size_t height; ///< Video height
-      size_t fpks; ///< Frames per 1000 seconds (fps * 1000)
+      size_t width{0}; ///< Video width
+      size_t height{0}; ///< Video height
+      size_t fpks{0}; ///< Frames per 1000 seconds (fps * 1000)
   };
 
   class Track{
@@ -497,7 +496,6 @@ namespace DTSC{
     bool getEmbeddedData(size_t trackIdx, size_t num, char * & dataPtr, size_t & dataLen) const;
     bool getEmbeddedTime(size_t trackIdx, size_t num, uint64_t & time) const;
 
-    /*LTS-START*/
     void setSourceTrack(size_t trackIdx, size_t sourceTrack);
     uint64_t getSourceTrack(size_t trackIdx) const;
 
@@ -515,10 +513,6 @@ namespace DTSC{
 
     void setMinimumFragmentDuration(uint64_t newFragmentDuration = DEFAULT_FRAGMENT_DURATION);
     uint64_t getMinimumFragmentDuration() const;
-    /*LTS-END*/
-    /*LTS-START
-    uint64_t getFragmentDuration() const{return DEFAULT_FRAGMENT_DURATION;}
-    LTS-END*/
 
     void setVod(bool vod);
     bool getVod() const;
@@ -595,7 +589,7 @@ namespace DTSC{
 
     JSON::Value inputLocalVars;
 
-    uint8_t version;
+    uint8_t version{DTSH_VERSION};
 
     void getHealthJSON(JSON::Value & returnReference) const;
 
@@ -605,7 +599,7 @@ namespace DTSC{
     void ignorePid(uint64_t ignPid);
 
   protected:
-    uint64_t ignoredPid;
+    uint64_t ignoredPid{0};
     void sBufMem(size_t trackCount = DEFAULT_TRACK_COUNT);
     void sBufShm(const std::string &_streamName, size_t trackCount = DEFAULT_TRACK_COUNT, bool master = true, bool autoBackOff = true);
     void streamInit(size_t trackCount = DEFAULT_TRACK_COUNT);
@@ -623,14 +617,14 @@ namespace DTSC{
     std::map<size_t, Track> tracks;
     std::map<size_t, IPC::sharedPage> tM;
 
-    bool isMaster;
-    uint64_t limitMin;
-    uint64_t limitMax;
+    bool isMaster{false};
+    uint64_t limitMin{0};
+    uint64_t limitMax{0};
     Util::ResizeablePointer limitTrkMax;
-    bool isLimited;
+    bool isLimited{false};
 
-    char *streamMemBuf;
-    bool isMemBuf;
+    char *streamMemBuf{0};
+    bool isMemBuf{false};
     std::map<size_t, char *> tMemBuf;
     std::map<size_t, size_t> sizeMemBuf;
 

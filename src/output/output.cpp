@@ -1049,7 +1049,7 @@ namespace Mist{
     char *mpd = curPage[tid].mapped;
     uint64_t nowMs = M.getNowms(tid);
     while (tmp.time < pos && tmpPack){
-      tmp.offset += tmpPack.getDataLen();
+      tmp.offset += tmpPack.getData().size();
       tmpPack.reInit(mpd + tmp.offset, 0, true);
       if (!tmpPack){
         nowMs = M.getNowms(tid);
@@ -2512,7 +2512,7 @@ namespace Mist{
                 nxt.time = pkt.getTime();
                 break;
               }
-              nxt.offset += pkt.getDataLen();
+              nxt.offset += pkt.getData().size();
               pkt.reInit(cPage.mapped + nxt.offset, 0, true);
             }
             nxt.ghostPacket = false;
@@ -2563,8 +2563,9 @@ namespace Mist{
       nextTime = 0;
 
       // Check if we have a next valid packet
-      if (cPageIt->second.len > nxt.offset+preLoad.getDataLen()+20 && memcmp(cPageIt->second.mapped + nxt.offset + preLoad.getDataLen(), "\000\000\000\000", 4)){
-        nextTime = getDTSCTime(cPageIt->second.mapped, nxt.offset + preLoad.getDataLen());
+      if (cPageIt->second.len > nxt.offset + preLoad.getData().size() + 20 &&
+          memcmp(cPageIt->second.mapped + nxt.offset + preLoad.getData().size(), "\000\000\000\000", 4)) {
+        nextTime = getDTSCTime(cPageIt->second.mapped, nxt.offset + preLoad.getData().size());
         if (!nextTime){
           WARN_MSG("Next packet is available (offset %" PRIu64 " / %" PRIu64 " on %s), but has no time. Please warn the developers if you see this message!", nxt.offset, cPageIt->second.len, cPageIt->second.name.c_str());
           dropTrack(nxt.tid, "EOP: invalid next packet");
@@ -2654,7 +2655,7 @@ namespace Mist{
       // in sync mode, after ~25 seconds, give up and drop the track.
       if (lastReceive + dataWaitTimeout < thisBootMs){
         //curPage[nxt.tid].mapped + nxt.offset + preLoad.getDataLen()
-        WARN_MSG("Waiting at %s byte %" PRIu64, cPageIt->second.name.c_str(), nxt.offset + preLoad.getDataLen());
+        WARN_MSG("Waiting at %s byte %" PRIu64, cPageIt->second.name.c_str(), nxt.offset + preLoad.getData().size());
         dropTrack(nxt.tid, "EOP: data wait timeout");
         return 1;
       }
@@ -2706,7 +2707,7 @@ namespace Mist{
     }
 
     // we assume the next packet is the next on this same page
-    nxt.offset += thisPacket.getDataLen();
+    nxt.offset += thisPacket.getData().size();
     if (!nextTime){
       // If time is not known yet, insert a ghostPacket with a known safe time
       // If the lastms has gone past our current position, this is not safe,

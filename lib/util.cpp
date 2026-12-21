@@ -590,37 +590,27 @@ namespace Util{
     return fseeko(stream, offset, whence);
   }
 
-  ResizeablePointer::ResizeablePointer(){
-    currSize = 0;
-    ptr = 0;
-    ro = false;
-    maxSize = 0;
+  /// Constructor for accessing or copying existing memory.
+  ResizeablePointer::ResizeablePointer(const void *const data, const size_t len, bool copy) : ro(!copy) {
+    if (ro) {
+      ptr = (void *)data;
+      currSize = maxSize = len;
+    } else {
+      assign(data, len);
+    }
   }
-
-  /// Constructor for accessing existing memory. Should only be used to make const versions of this class!
-  ResizeablePointer::ResizeablePointer(const void *const data, const size_t len)
-    : ptr((void *)data), currSize(len), maxSize(len), ro(true) {}
 
   ResizeablePointer::~ResizeablePointer(){
     if (ptr && !ro) { free(ptr); }
-    currSize = 0;
-    ptr = 0;
-    maxSize = 0;
-    ro = false;
   }
 
   ResizeablePointer::ResizeablePointer(const ResizeablePointer & rhs){
-    currSize = 0;
-    ptr = 0;
-    maxSize = 0;
-    ro = false;
     append(rhs, rhs.size());
   }
 
   ResizeablePointer& ResizeablePointer::operator= (const ResizeablePointer& rhs){
     if (this == &rhs){return *this;}
-    truncate(0);
-    append(rhs, rhs.size());
+    assign(rhs, rhs.size());
     return *this;
   }
 
@@ -630,6 +620,14 @@ namespace Util{
       currSize = 0;
       return;
     }
+
+    if (ro) {
+      ptr = ((char *)ptr) + byteCount;
+      maxSize -= byteCount;
+      currSize -= byteCount;
+      return;
+    }
+
     //Shifting partial needs a memmove and size change
     memmove(ptr, ((char*)ptr)+byteCount, currSize-byteCount);
     currSize -= byteCount;
@@ -653,7 +651,16 @@ namespace Util{
   }
 
   bool ResizeablePointer::assign(const void *p, size_t l) {
-    if (!allocate(l)){return false;}
+    if (ro) {
+      // Switch to read/write:
+      // assign overwrites all data so there's nothing to keep
+      // ro doesn't allocate, so there's nothing to free
+      ptr = 0;
+      currSize = 0;
+      maxSize = 0;
+      ro = false;
+    }
+    if (!allocate(l)) { return false; }
     memcpy(ptr, p, l);
     currSize = l;
     return true;
@@ -664,6 +671,7 @@ namespace Util{
   }
 
   bool ResizeablePointer::append(const void *p, size_t l) {
+    if (ro) { return false; }
     // We're writing from null pointer - assume outside write (e.g. fread or socket operation) and update the size
     if (!p){
       if (currSize + l > maxSize){
@@ -689,6 +697,7 @@ namespace Util{
   }
 
   bool ResizeablePointer::appendNull(size_t l) {
+    if (ro) { return false; }
     if (!allocate(l + currSize)) { return false; }
     memset((char *)ptr + currSize, 0, l);
     currSize += l;
@@ -715,8 +724,13 @@ namespace Util{
   /// Returns amount of space currently reserved for this pointer
   uint32_t ResizeablePointer::rsize(){return maxSize;}
 
-  void ResizeablePointer::truncate(const size_t newLen){
-    if (currSize > newLen){currSize = newLen;}
+  bool ResizeablePointer::readOnly() const {
+    return ro;
+  }
+
+  void ResizeablePointer::truncate(const size_t newLen) {
+    if (currSize > newLen) { currSize = newLen; }
+    if (ro) { maxSize = newLen; }
   }
 
   bool ResizeablePointer::operator==(const ResizeablePointer & rhs) const {

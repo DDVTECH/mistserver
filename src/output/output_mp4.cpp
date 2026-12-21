@@ -897,11 +897,11 @@ namespace Mist{
        here won't hurt and prevents us from running into
        segfaults.
     */
-    if (!thisPacket.getData()) {
+    if (!thisPacket.getData().size()) {
       FAIL_MSG("Current packet has no data, lookahead: %" PRIu64, needsLookAhead);
       return;
     }
-    
+
     //INFO_MSG("-- thisPacket.getDataStrignLen(): %u", thisPacket.getDataStringLen());
     //INFO_MSG("-- appendSinglePacketMoof");
 

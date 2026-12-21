@@ -1072,12 +1072,17 @@ namespace MP4{
     char *p = getData();
     char *max_p = p + getDataSize();
     p += 13;
-    if (p[0] == 0x05){
+
+    // For 0x05 (DSDescriptor) fill the descriptor, for SLConfigDescriptor return an empty descriptor
+    if (p < max_p && p[0] == 0x05) {
       return DSDescriptor(p, max_p - p);
-    }else{
-      FAIL_MSG("Expected DSDescriptor (5), but found %d!", (int)p[0]);
+    } else if (p < max_p && p[0] == 0x06) {
       return DSDescriptor(0, 0);
+    } else if (p < max_p) {
+      FAIL_MSG("Expected DSDescriptor (5 or 6), but found %d!", (int)p[0]);
     }
+    // If we reach the end of data, it is valid (such as MP3 without decoder specific info)
+    return DSDescriptor(0, 0);
   }
 
   bool DCDescriptor::isAAC(){return (getData()[0] == 0x40);}

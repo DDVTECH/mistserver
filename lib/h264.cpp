@@ -86,6 +86,9 @@ namespace h264{
     uint32_t sar_width = 0;
     uint32_t sar_height = 0;
 
+    // 4:2:0 unless the profile signals otherwise
+    uint32_t chromaFormatIdc = 1;
+
     Utils::bitstream bs;
     for (size_t i = 1; i < len; i++) {
       if (i + 2 < len && (memcmp(ptr + i, "\000\000\003", 3) == 0)) { // Emulation prevention bytes
@@ -105,8 +108,8 @@ namespace h264{
     if (chars.profile == 100 || chars.profile == 110 || chars.profile == 122 || chars.profile == 244 ||
         chars.profile == 44 || chars.profile == 83 || chars.profile == 86 || chars.profile == 118 || chars.profile == 128) {
       // chroma format idc
-      char chromaFormatIdc = bs.getUExpGolomb();
-      if (chromaFormatIdc == 3) { bs.get(1); }
+      chromaFormatIdc = bs.getUExpGolomb();
+      if (chromaFormatIdc == 3) { chars.sep_col_plane = bs.get(1); }
       bs.getUExpGolomb(); // luma
       bs.getUExpGolomb(); // chroma
       bs.skip(1); // transform bypass
@@ -247,8 +250,15 @@ namespace h264{
       }
     }
 
-    chars.width = (widthInMbs * 16) - (cropHorizontal * 2);
-    chars.height = ((chars.mbs_only ? 1 : 2) * heightInMapUnits * 16) - (cropVertical * 2);
+    // Crop offsets are in chroma sample units: CropUnitX/Y from the H264 spec (7.4.2.1.1)
+    uint32_t cropUnitX = 1, cropUnitY = 1;
+    if (!chars.sep_col_plane && chromaFormatIdc) {
+      cropUnitX = chromaFormatIdc == 3 ? 1 : 2;
+      cropUnitY = chromaFormatIdc == 1 ? 2 : 1;
+    }
+    if (!chars.mbs_only) { cropUnitY *= 2; }
+    chars.width = (widthInMbs * 16) - (cropHorizontal * cropUnitX);
+    chars.height = ((chars.mbs_only ? 1 : 2) * heightInMapUnits * 16) - (cropVertical * cropUnitY);
 
     if (sar_width != sar_height) {
       if (sar_width > sar_height) {

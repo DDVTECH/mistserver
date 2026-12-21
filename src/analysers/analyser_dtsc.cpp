@@ -67,6 +67,7 @@ bool AnalyserDTSC::parsePacket(){
 
   // No log message since the only reasons this could happen is interrupt or disconnect.
   // We log both of those exit reasons elsewhere already
+  if (!conn && !conn.Received().available(1)) { stop(); }
   if (!conn.Received().available(8)) { return false; }
 
   // Check if (likely) valid packet header

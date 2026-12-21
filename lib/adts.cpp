@@ -1,10 +1,10 @@
 #include "adts.h"
+
+#include "bitstream.h"
+
 #include <cstdlib>
 #include <cstring>
-
 #include <sstream>
-
-#include "defines.h"
 
 namespace aac{
   adts::adts(){
@@ -151,5 +151,102 @@ namespace aac{
   }
   bool adts::hasSync() const{
     return len && (((int)data[0] << 4) | ((data[1] >> 4) & 0x0F)) == 0xfff;
+  }
+
+  uint32_t AudSpecConf::rate(const std::string & conf) {
+    Utils::bitstream bs;
+    bs.append(conf.data(), conf.size());
+    if (bs.get(5) == 31) { bs.skip(6); }
+    switch (bs.get(4)) {
+      case 0: return 96000;
+      case 1: return 88200;
+      case 2: return 64000;
+      case 3: return 48000;
+      case 4: return 44100;
+      case 5: return 32000;
+      case 6: return 24000;
+      case 7: return 22050;
+      case 8: return 16000;
+      case 9: return 12000;
+      case 10: return 11025;
+      case 11: return 8000;
+      case 12: return 7350;
+      case 15: return bs.get(24);
+      default: return 0;
+    }
+  }
+
+  // Channel configuration parsing implemented following ISO/IEC 14496-3:2019
+  uint16_t AudSpecConf::channels(const std::string & conf) {
+    Utils::bitstream bs;
+    bs.append(conf.data(), conf.size());
+
+    // Read the object type and frequency index
+    uint8_t ot = bs.get(5);
+    if (ot == 31) { ot = bs.get(6) + 32; }
+    if (bs.get(4) == 15) { bs.skip(24); }
+    uint8_t chanConfig = bs.get(4);
+
+    // When channel config is set to zero the config is defined in the AOT specific config
+    if (chanConfig == 0) {
+
+      // Both SBR and parametric stereo may carry an underlying config
+      if (ot == 5 || ot == 29) {
+        if (bs.get(4) == 15) { bs.skip(24); }
+        ot = bs.get(5);
+        if (ot == 31) { ot = bs.get(6) + 32; }
+      }
+
+      // For AAC object type with a missing config we assume stereo
+      if (!((ot >= 1 && ot <= 4) || ot == 6 || ot == 7 || ot == 17 || (ot >= 19 && ot <= 23))) {
+        WARN_MSG("Assuming stereo for AAC object type %" PRIu8 " without channel configuration", ot);
+        return 2;
+      }
+
+      bs.skip(1); // frameLengthFlag
+      if (bs.get(1)) { bs.skip(14); } // if (dependsOnCoreCoder) coreCoderDelay
+      bs.skip(11); // extensionFlag, PCE element_instance_tag, object_type, sampling_frequency_index
+      uint8_t elements = bs.get(4) + bs.get(4) + bs.get(4); // front, side and back channel elements
+      uint16_t chans = bs.get(2); // LFE channel elements
+      bs.skip(7); // num_assoc_data_elements, num_valid_cc_elements
+      if (bs.get(1)) { bs.skip(4); } // mono_mixdown_element_number
+      if (bs.get(1)) { bs.skip(4); } // stereo_mixdown_element_number
+      if (bs.get(1)) { bs.skip(3); } // matrix_mixdown_idx, pseudo_surround_enable
+      if (bs.size() < elements * 5u) {
+        WARN_MSG("Truncated AAC program config element; assuming stereo");
+        return 2;
+      }
+      // for each element: is_cpe (1 bit) + tag_select (4 bits)
+      for (uint8_t i = 0; i < elements; ++i) { chans += 1 + (bs.get(5) >> 4); }
+      return chans ? chans : 2;
+    }
+
+    // Reserved bytes in current version of the ISO spec
+    if (chanConfig > 7) {
+      WARN_MSG("Unimplemented AAC channel configuration %" PRIu8, chanConfig);
+      return 8;
+    }
+
+    // Channel config (non-zero) denotes the number of channels, except for 7 which denotes 8 channels
+    if (chanConfig == 7) { return 8; }
+    return chanConfig;
+  }
+
+  uint8_t AudSpecConf::objtype(const std::string & conf) {
+    Utils::bitstream bs;
+    bs.append(conf.data(), conf.size());
+    uint8_t ot = bs.get(5);
+    if (ot == 31) { return bs.get(6) + 32; }
+    return ot;
+  }
+
+  uint16_t AudSpecConf::samples(const std::string & conf) {
+    Utils::bitstream bs;
+    bs.append(conf.data(), conf.size());
+    if (bs.get(5) == 31) { bs.skip(6); } // skip object type
+    if (bs.get(4) == 15) { bs.skip(24); } // frequency index
+    bs.skip(4); // channel configuration
+    if (bs.get(1)) return 960;
+    return 1024;
   }
 }// namespace aac

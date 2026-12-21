@@ -2421,7 +2421,7 @@ namespace DTSC{
         }
       }
     }
-    if (codec == "AAC") {
+    if (codec == "AAC" && initLen >= 2) {
       setRate(trackIdx, aac::AudSpecConf::rate(std::string(init, initLen)));
       setChannels(trackIdx, aac::AudSpecConf::channels(std::string(init, initLen)));
     }

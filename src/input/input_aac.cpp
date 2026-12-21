@@ -310,7 +310,8 @@ namespace Mist{
     thisPacket.genericFill(thisTime, 0, thisIdx, adtsPack.getPayload(), adtsPack.getPayloadSize() - disregardAmount, filePos, false);
         
     //Update the internal timestamp
-    thisTime += (adtsPack.getSampleCount() * 1000) / adtsPack.getFrequency();
+    thisTime = ((thisTime * adtsPack.getFrequency() + 1023999) / 1024000 * 1024 + adtsPack.getSampleCount()) * 1000 /
+      adtsPack.getFrequency();
     filePos = nextFramePos;
   }
   

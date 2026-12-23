@@ -864,6 +864,11 @@ int main_loop(int argc, char **argv){
   }
 #endif
 
+  // Shut down the children this process still owns (the always-on inputs shutdownStreams() remembered) while their
+  // log output is still read: once logInput is closed nobody reads the log FIFO, and a child that logs its shutdown
+  // blocks in write() when the FIFO is full and never exits.
+  Util::Procs::exitHandler();
+
   // close logInput to make the log reading thread exit, then join it
   close(STDERR_FILENO);
   close(logInput);

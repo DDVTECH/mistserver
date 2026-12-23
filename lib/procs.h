@@ -33,6 +33,7 @@ namespace Util{
     static void hangup(pid_t name);
     static void Murder(pid_t name);
     static void StopAll();
+    static void exitHandler();
     static int Count();
     static bool isActive(pid_t name);
     static bool isRunning(pid_t pid);

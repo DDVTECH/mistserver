@@ -340,17 +340,23 @@ namespace IPC{
   }
 
   /// Initialises a shared page based on the passed parameters
-  void sharedPage::init(const std::string & name_, uint64_t len_, bool master_, bool autoBackoff, bool cache_) {
+  void sharedPage::init(const std::string & name_, uint64_t len_, bool master_, bool autoBackoff, bool cache_,
+                        const bool * keepWaiting) {
     close();
     name = name_;
     len = len_;
     master = master_;
     cache = cache_;
-    init(autoBackoff);
+    openPage(autoBackoff, keepWaiting);
   }
 
   /// Initialises a shared page based on the passed parameters
   void sharedPage::init(bool autoBackoff) {
+    openPage(autoBackoff, 0);
+  }
+
+  /// Opens the page. If keepWaiting is set, the auto-backoff for a missing page ends as soon as *keepWaiting is false.
+  void sharedPage::openPage(bool autoBackoff, const bool * keepWaiting) {
     mapped = 0;
     if (!name.size()) return;
     INSANE_MSG("Opening %s %s in %s mode %s auto-backoff", cache ? "file" : "page", name.c_str(),
@@ -382,6 +388,10 @@ namespace IPC{
       } else {
         int i = 0;
         while (i < 11 && handle == -1 && autoBackoff) {
+          if (keepWaiting && !*keepWaiting) {
+            INFO_MSG("Not waiting for page %s any longer", name.c_str());
+            break;
+          }
           i++;
           Util::wait(Util::expBackoffMs(i - 1, 10, 10000));
           handle = fnOpen(O_RDWR);

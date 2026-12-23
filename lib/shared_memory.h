@@ -65,7 +65,8 @@ namespace IPC{
     bool operator<(const sharedPage & rhs) const;
     sharedPage & operator=(sharedPage && rhs);
 
-    void init(const std::string & name, uint64_t len, bool master = false, bool autoBackoff = true, bool cache = false);
+    void init(const std::string & name, uint64_t len, bool master = false, bool autoBackoff = true, bool cache = false,
+              const bool * keepWaiting = 0);
     void init(bool autoBackoff = true);
     void unmap();
     void close();
@@ -80,5 +81,6 @@ namespace IPC{
 
   private:
     bool cache{false};
+    void openPage(bool autoBackoff, const bool * keepWaiting);
   };
 }// namespace IPC

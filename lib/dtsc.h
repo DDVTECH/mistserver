@@ -364,7 +364,7 @@ namespace DTSC{
     Meta(const std::string &_streamName, const std::string &fileName);
 
     ~Meta();
-    void reInit(const std::string &_streamName, bool master = true, bool autoBackOff = true);
+    void reInit(const std::string &_streamName, bool master = true, bool autoBackOff = true, const bool *keepWaiting = 0);
     void reInit(const std::string &_streamName, const std::string &fileName);
     void reInit(const std::string &_streamName, const DTSC::Scan &src);
     void addTrackFrom(const DTSC::Scan &src);
@@ -607,7 +607,8 @@ namespace DTSC{
   protected:
     uint64_t ignoredPid;
     void sBufMem(size_t trackCount = DEFAULT_TRACK_COUNT);
-    void sBufShm(const std::string &_streamName, size_t trackCount = DEFAULT_TRACK_COUNT, bool master = true, bool autoBackOff = true);
+    void sBufShm(const std::string &_streamName, size_t trackCount = DEFAULT_TRACK_COUNT, bool master = true, bool autoBackOff = true,
+                 const bool *keepWaiting = 0);
     void streamInit(size_t trackCount = DEFAULT_TRACK_COUNT);
     void updateFieldDataReferences();
     void resizeTrackList(size_t newTrackCount);

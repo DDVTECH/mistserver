@@ -92,7 +92,9 @@ bool Util::Procs::isRunning(pid_t pid){
 /// After that waits up to 5 seconds for children to exit, then sends SIGKILL to
 /// all remaining children. Waits one more second for cleanup to finish, then exits.
 void exit_handler() {
-  if (!handler_set) { return; }
+  static bool ran = false;
+  if (!handler_set || ran) { return; }
+  ran = true;
   thread_handler = false;
   if (reaper_thread) {
     // Send a child signal, to guarantee the thread wakes up immediately
@@ -165,6 +167,12 @@ void exit_handler() {
   }
   if (plist.empty()) { return; }
   FAIL_MSG("Giving up with %zu processes still running", plist.size());
+}
+
+/// Runs the exit handler now rather than at exit: waits for the managed children, signals and finally kills them.
+/// It runs only once, so the call at exit does nothing afterwards.
+void Util::Procs::exitHandler(){
+  exit_handler();
 }
 
 // Joins the reaper thread, if any, before a fork

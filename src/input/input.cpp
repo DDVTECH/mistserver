@@ -957,12 +957,11 @@ namespace Mist{
       }
 
       // Check if metadata still in a valid state.
-      // A single miss may be a page that was just resized; the next removeUnused() then loads its replacement.
+      // A miss may be a page that was just resized; the next removeUnused() then loads its replacement.
+      // Several tracks can resize shortly after each other, so only give up after 4 misses in a row (about 1s).
       if (M.exists()) {
-        metaMissing = false;
-      } else if (!metaMissing) {
-        metaMissing = true;
-      } else {
+        metaMisses = 0;
+      } else if (++metaMisses >= 4) {
         Util::logExitReason(ER_SHM_LOST, "metadata shared memory was deleted through some external means");
         config->is_active = false;
         return 0;

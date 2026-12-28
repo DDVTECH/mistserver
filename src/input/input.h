@@ -53,6 +53,7 @@ namespace Mist {
 
   protected:
     Event::Loop evLp;
+    bool metaMissing{false}; ///< True if the last check found a metadata page missing
     bool internalOnly;
     bool isBuffer;
     Comms::Connections statComm;

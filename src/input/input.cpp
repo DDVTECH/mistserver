@@ -956,8 +956,13 @@ namespace Mist{
         return 0;
       }
 
-      // Check if metadata still in a valid state
-      if (!M.exists()) {
+      // Check if metadata still in a valid state.
+      // A single miss may be a page that was just resized; the next removeUnused() then loads its replacement.
+      if (M.exists()) {
+        metaMissing = false;
+      } else if (!metaMissing) {
+        metaMissing = true;
+      } else {
         Util::logExitReason(ER_SHM_LOST, "metadata shared memory was deleted through some external means");
         config->is_active = false;
         return 0;

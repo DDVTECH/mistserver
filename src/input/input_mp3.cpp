@@ -202,6 +202,13 @@ namespace Mist{
       fseek(inFile, filePos + dataSize, SEEK_SET);
     }
 
+    // Skip the Xing/Info metadata frame, it holds no audio
+    size_t tagOffset = 4 + (mpegVersion ? ((packHeader[3] >> 6) == 3 ? 9 : 17) : ((packHeader[3] >> 6) == 3 ? 17 : 32));
+    if (!(packHeader[1] & 0x01)) { tagOffset += 2; }
+    if (dataSize >= tagOffset + 4 && (!memcmp(packHeader + tagOffset, "Xing", 4) || !memcmp(packHeader + tagOffset, "Info", 4))) {
+      return getNext(idx);
+    }
+
     // Create a json value with the right data
     thisPacket.genericFill(timestamp, 0, 0, packHeader, dataSize, filePos, false);
     thisTime = timestamp;

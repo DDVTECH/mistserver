@@ -477,10 +477,11 @@ namespace RTP{
     }
   }
 
-  void Packet::sendH265(std::function<void(const char *, size_t)> callBack, const char *payload, unsigned int payloadlen){
+  void Packet::sendH265(std::function<void(const char *, size_t)> callBack, const char *payload,
+                        unsigned int payloadlen, bool lastOfAccessUnit) {
     /// \todo This function probably belongs in DMS somewhere.
     if (payloadlen + getHsize() + 3 <= maxDataLen){
-      data[1] |= 0x80; // setting the RTP marker bit to 1
+      data[1] = (data[1] & 0x7F) | (lastOfAccessUnit ? 0x80 : 0x00); // set RTP marker bit to 0, or 1 for last NAL
       memcpy(data + getHsize(), payload, payloadlen);
       callBack(data, getHsize() + payloadlen);
       sentPackets++;
@@ -505,7 +506,7 @@ namespace RTP{
           // last package
           serByte |= 0x40;
           sending = payloadlen - sent;
-          data[1] |= 0x80; // setting the RTP marker bit to 1
+          if (lastOfAccessUnit) { data[1] |= 0x80; } // set RTP marker bit to 1 for last NAL
         }
         data[getHsize() + 2] = serByte;
         memcpy(data + getHsize() + 3, payload + 2 + sent, sending);
@@ -602,8 +603,8 @@ namespace RTP{
       unsigned long sent = 0;
       while (sent < payloadlen){
         unsigned long nalSize = ntohl(*((unsigned long *)(payload + sent)));
-        sendH265(callBack, payload + sent + 4, nalSize);
         sent += nalSize + 4;
+        sendH265(callBack, payload + sent - nalSize, nalSize, sent >= payloadlen);
       }
       return;
     }

@@ -586,6 +586,7 @@ namespace Mist{
     if (streamName.empty()) inLabel = config->getString("input") == "-" ? "stdin" : config->getString("input");
 
     while (config->is_active){
+      uint64_t childStart = Util::bootSecs();
       pid_t pid = Util::Procs::StartPiped(argv);
       if (!pid) {
         FAIL_MSG("Unable to spawn input process");
@@ -701,8 +702,12 @@ namespace Mist{
       }
       onCrash();
       if (config->is_active){
+        // Back off on crash loops, but only for crashes in quick succession: a child that ran
+        // for a while was healthy, so restart right away instead of carrying over the delay of
+        // every crash since boot (which otherwise grows by a second per crash, without limit).
+        if (Util::bootSecs() - childStart >= 60){reTimer = 0;}
         Util::wait(reTimer);
-        reTimer += 1000;
+        if (reTimer < 10000){reTimer += 1000;}
       }
 #endif
     }

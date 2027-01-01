@@ -374,7 +374,11 @@ namespace Mist{
     // If we are here: we have a proper connection (either accepted or pull input) and should start parsing it as such
     Input::streamMainLoop();
     srtConn->close();
-    Socket::SRT::libraryCleanup();
+    // Only clean up the SRT library if we own it. A push connection accepted by a listening input
+    // runs as a thread inside the listener process: cleaning up here would tear down the listening
+    // socket and all other connections, and the alarm() set by libraryCleanup() would kill the
+    // whole listener process with SIGALRM.
+    if (singularFlag){Socket::SRT::libraryCleanup();}
   }
 
   bool InputTSSRT::needsLock(){return false;}
